@@ -244,6 +244,10 @@ func (v *Processor) newImageFromBlob(
 		if err != nil {
 			return nil, err
 		}
+		// libvips reads buf without copying, and the Copy below returns an Image
+		// that does not reference it, so keep buf alive until the request ends,
+		// like the sources. The cache alone does not: it can evict the blob.
+		contextDefer(ctx, func() { runtime.KeepAlive(buf) })
 		// NewImageFromMemory assigns VIPS_INTERPRETATION_MULTIBAND by default.
 		// Cached raw-pixel blobs were normalized to sRGB on write, so restore
 		if bands >= 3 {
