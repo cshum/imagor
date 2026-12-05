@@ -314,15 +314,28 @@ func (v *Processor) newThumbnailFromBlob(
 		return nil, err
 	}
 	var optionString string
+	failOn := vips.FailOnNone
 	if options != nil {
 		optionString = options.OptionString()
+		failOn = options.FailOn
 	}
 	return vips.NewThumbnailSource(src, width, &vips.ThumbnailSourceOptions{
 		Height:       height,
 		Crop:         crop,
 		Size:         size,
 		OptionString: optionString,
+		FailOn:       failOn,
 	})
+}
+
+// loadFailOn makes the loader fail on a source that ends before the image does.
+// A truncated source otherwise decodes to a grey fill and is cached as complete.
+// bmpload has no fail_on option and errors on one.
+func loadFailOn(blob *imagor.Blob) vips.FailOn {
+	if blob != nil && blob.BlobType() == imagor.BlobTypeBMP {
+		return vips.FailOnNone
+	}
+	return vips.FailOnTruncated
 }
 
 // unlimitedSupportedByLoader returns true only for blob types whose libvips
@@ -355,6 +368,7 @@ func (v *Processor) NewThumbnail(
 		}
 	}
 	options.Unlimited = v.Unlimited && unlimitedSupportedByLoader(blob)
+	options.FailOn = loadFailOn(blob)
 	var err error
 	var img *vips.Image
 	if isMultiPage(blob, n, page) {
@@ -431,6 +445,7 @@ func (v *Processor) NewImage(ctx context.Context, blob *imagor.Blob, n, page int
 		options.Dpi = dpi
 	}
 	options.Unlimited = v.Unlimited && unlimitedSupportedByLoader(blob)
+	options.FailOn = loadFailOn(blob)
 	if isMultiPage(blob, n, page) {
 		applyMultiPageOptions(options, n, page)
 		img, err := v.CheckResolution(v.newImageFromBlob(ctx, blob, options))

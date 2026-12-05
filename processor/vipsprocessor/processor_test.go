@@ -1832,6 +1832,59 @@ func truncatedTestBlob(t *testing.T, image string) *imagor.Blob {
 	})
 }
 
+// truncatedCleanTestBlob ends its source at the truncation point without an
+// error, the way a close-delimited HTTP body that the upstream cut looks to the
+// reader, and declares the truncated length so no size check fires.
+func truncatedCleanTestBlob(t *testing.T, image string) *imagor.Blob {
+	data, err := os.ReadFile(filepath.Join(testDataDir, image))
+	require.NoError(t, err)
+	cut := data[:len(data)*8/10]
+	return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(bytes.NewReader(cut)), int64(len(cut)), nil
+	})
+}
+
+func TestProcessSourceTruncatedImage(t *testing.T) {
+	// A source that ends cleanly mid-image is not a read error, so nothing else
+	// in the pipeline sees it; the loader has to refuse it or the grey fill is
+	// returned and cached. The fixtures are cut past the start of the pixel
+	// data: a cut inside the header would fail on any fail_on level and prove
+	// nothing. GIF is left out: gifload drops the frames it never received
+	// without an error on any fail_on level.
+	processor := NewProcessor()
+	require.NoError(t, processor.Startup(context.Background()))
+
+	for _, image := range []string{"Canon_40D.jpg", "gopher.png"} {
+		t.Run(image+" not stored", func(t *testing.T) {
+			resultDir := t.TempDir()
+			app := imagor.New(
+				imagor.WithUnsafe(true),
+				imagor.WithLoaders(loaderFunc(func(r *http.Request, p string) (*imagor.Blob, error) {
+					return truncatedCleanTestBlob(t, image), nil
+				})),
+				imagor.WithProcessors(processor),
+				imagor.WithResultStorages(filestorage.New(resultDir)),
+			)
+			require.NoError(t, app.Startup(context.Background()))
+			t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(
+				http.MethodGet, "/unsafe/fit-in/100x100/"+image, nil))
+			assert.Equal(t, http.StatusNotAcceptable, w.Code)
+
+			stored := 0
+			require.NoError(t, filepath.Walk(resultDir, func(path string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					stored++
+				}
+				return nil
+			}))
+			assert.Zero(t, stored)
+		})
+	}
+}
+
 func TestProcessSourceReadError(t *testing.T) {
 	// libvips reports a failed source read to the loader as end of file, and
 	// jpegload with the default fail_on=none fills the missing part and
