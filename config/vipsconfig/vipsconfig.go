@@ -39,13 +39,13 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 		vipsAvifSpeed = fs.Int("vips-avif-speed", 8,
 			"VIPS avif speed, the lowest is at 0 and the fastest is at 9 (Default 8).")
 		vipsJpegQuality = fs.Int("vips-jpeg-quality", 0,
-			"VIPS JPEG quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+			"VIPS JPEG quality 1-100 when the URL has no quality filter")
 		vipsWebpQuality = fs.Int("vips-webp-quality", 0,
-			"VIPS WebP quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+			"VIPS WebP quality 1-100 when the URL has no quality filter")
 		vipsAvifQuality = fs.Int("vips-avif-quality", 0,
-			"VIPS AVIF quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+			"VIPS AVIF quality 1-100 when the URL has no quality filter")
 		vipsJxlQuality = fs.Int("vips-jxl-quality", 0,
-			"VIPS JPEG XL quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+			"VIPS JPEG XL quality 1-100 when the URL has no quality filter")
 		vipsVector = fs.Int64("vips-vector", 0,
 			"VIPS vector target disable bitmask. Matches the native libvips VIPS_VECTOR environment variable semantics")
 		vipsDetectorProbeSize = fs.Int("vips-detector-probe-size", 400,
