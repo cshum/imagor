@@ -126,6 +126,11 @@ type exportParams struct {
 func (v *Processor) Process(
 	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
 ) (*imagor.Blob, error) {
+	if blob == nil {
+		if _, isColor := parseColorImage(p.Image); !isColor {
+			return nil, imagor.ErrInvalid
+		}
+	}
 	ctx, srcReads := withSourceReadTracker(withContext(ctx))
 	defer contextDone(ctx)
 
