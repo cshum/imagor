@@ -109,6 +109,8 @@ imagor automatically serves images in the optimal format based on the enabled fl
 
 WebP is the fallback for JPEG XL and AVIF, since it supports animation.
 
+With auto format the URL cannot know which format it gets, so a `quality()` filter there applies one number to all of them. To give each format its own quality, set `VIPS_JPEG_QUALITY`, `VIPS_WEBP_QUALITY`, `VIPS_AVIF_QUALITY` and `VIPS_JXL_QUALITY`. Each applies to the format the image is finally written in, so an animated image that falls back from JPEG XL to WebP gets the WebP quality. These settings are not part of the result storage key, so purge stored results after changing them.
+
 ## HTTP Loader
 
 ```dotenv
@@ -275,6 +277,10 @@ VIPS_DISABLE_FILTERS=blur,watermark  # Disable specific filters (csv)
 # Output
 VIPS_MOZJPEG=1               # Use MozJPEG for JPEG encoding (requires imagor-mozjpeg build)
 VIPS_AVIF_SPEED=8            # AVIF encode speed: 0 (smallest) to 9 (fastest). Default 8
+VIPS_JPEG_QUALITY=85         # Default quality per output format, 1-100. A quality() filter
+VIPS_WEBP_QUALITY=85         # in the URL wins. Unset keeps the encoder default
+VIPS_AVIF_QUALITY=60
+VIPS_JXL_QUALITY=80
 VIPS_STRIP_COLOR_PROFILE=1   # Strip embedded ICC color profiles while preserving other metadata
 VIPS_STRIP_METADATA=1        # Strip all metadata from output images
 VIPS_VECTOR=167772160        # libvips vector target disable bitmask; matches native VIPS_VECTOR semantics

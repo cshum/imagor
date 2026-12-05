@@ -5,6 +5,7 @@ import (
 
 	"github.com/cshum/imagor"
 	"github.com/cshum/imagor/processor/vipsprocessor"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"go.uber.org/zap"
 )
 
@@ -37,6 +38,14 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 			"VIPS enable maximum compression with MozJPEG. Requires mozjpeg to be installed")
 		vipsAvifSpeed = fs.Int("vips-avif-speed", 8,
 			"VIPS avif speed, the lowest is at 0 and the fastest is at 9 (Default 8).")
+		vipsJpegQuality = fs.Int("vips-jpeg-quality", 0,
+			"VIPS JPEG quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+		vipsWebpQuality = fs.Int("vips-webp-quality", 0,
+			"VIPS WebP quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+		vipsAvifQuality = fs.Int("vips-avif-quality", 0,
+			"VIPS AVIF quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
+		vipsJxlQuality = fs.Int("vips-jxl-quality", 0,
+			"VIPS JPEG XL quality 1-100 when the URL has no quality filter. 0 keeps the encoder default")
 		vipsVector = fs.Int64("vips-vector", 0,
 			"VIPS vector target disable bitmask. Matches the native libvips VIPS_VECTOR environment variable semantics")
 		vipsDetectorProbeSize = fs.Int("vips-detector-probe-size", 400,
@@ -75,6 +84,10 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 			vipsprocessor.WithMaxResolution(*vipsMaxResolution),
 			vipsprocessor.WithMozJPEG(*vipsMozJPEG),
 			vipsprocessor.WithAvifSpeed(*vipsAvifSpeed),
+			vipsprocessor.WithQuality(vips.ImageTypeJpeg, *vipsJpegQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeWebp, *vipsWebpQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeAvif, *vipsAvifQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeJxl, *vipsJxlQuality),
 			vipsprocessor.WithVectorDisableTargets(*vipsVector),
 			vipsprocessor.WithDetectorProbeSize(*vipsDetectorProbeSize),
 			vipsprocessor.WithStripColorProfile(*vipsStripColorProfile),
