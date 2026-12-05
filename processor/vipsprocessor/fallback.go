@@ -60,13 +60,11 @@ func (v *Processor) loadImageFromBMP(r io.Reader) (*vips.Image, error) {
 		rgba = image.NewRGBA(rect)
 		draw.Draw(rgba, rect, goImg, rect.Min, draw.Src)
 	}
-	// Copy: the returned image is a new Image that would not keep rgba.Pix alive.
 	img, err := vips.NewImageFromMemoryCopy(rgba.Pix, size.X, size.Y, 4)
 	if err != nil {
 		return nil, err
 	}
-	// The raw image is tagged multiband. BMP pixels are always RGBA/sRGB, so
-	// restore the interpretation for color ops.
+	// Raw images are tagged multiband; BMP pixels are sRGB.
 	if copied, copyErr := img.Copy(&vips.CopyOptions{
 		Interpretation: vips.InterpretationSrgb,
 	}); copyErr == nil {

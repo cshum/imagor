@@ -22,8 +22,7 @@ func TestFallbackBufferLimit(t *testing.T) {
 }
 
 func TestLoadImageFromBMPOutlivesPixels(t *testing.T) {
-	// The returned image is read after loadImageFromBMP has dropped the decoded
-	// pixels. A collection in between must not change the output.
+	// The image must survive a GC after the decoded pixels are dropped.
 	data, err := os.ReadFile("../../testdata/bmp_24.bmp")
 	require.NoError(t, err)
 	p := NewProcessor()
