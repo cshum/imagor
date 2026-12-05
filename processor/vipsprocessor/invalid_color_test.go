@@ -24,6 +24,7 @@ func TestInvalidColorImageIsRefused(t *testing.T) {
 		{"no size", nil, "/unsafe/color:hello"},
 		{"preview", nil, "/unsafe/400x400/filters:preview()/color:hello"},
 		{"meta", nil, "/unsafe/meta/400x400/color:hello"},
+		{"nested path", nil, "/unsafe/400x400/path:200x200/color:hello"},
 		{"unlimited", []Option{WithUnlimited(true)}, "/unsafe/400x400/color:hello"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
