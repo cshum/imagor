@@ -58,7 +58,7 @@ S3_SAFE_CHARS=--
 GCLOUD_SAFE_CHARS=--
 ```
 
-A key with a `..` part is refused, not resolved: `a/../photo.jpg` does not load `photo.jpg`. This keeps two different image URLs from sharing one stored copy.
+A key with a `..` part is refused.
 
 ## [Storage and Result Storage Path Style](./storage-path-style.md)
 
