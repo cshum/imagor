@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 )
 
 func main() {

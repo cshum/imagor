@@ -7,7 +7,7 @@ import (
 	"io"
 
 	"github.com/cshum/imagor"
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"golang.org/x/image/bmp"
 )
 

@@ -4,7 +4,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 )
 
 // libvips updates a gain map only in thumbnail; these mirror the rest.

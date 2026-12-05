@@ -7,7 +7,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 )
 
 func getBytesFromURL(url string) ([]byte, error) {

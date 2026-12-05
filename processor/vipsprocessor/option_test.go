@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/cshum/imagor"
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/stretchr/testify/assert"
 )
 

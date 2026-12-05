@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/bbrks/go-blurhash"
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"go.n16f.net/thumbhash"
 
 	"github.com/cshum/imagor"
