@@ -621,7 +621,7 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 			len(app.ResultStorages) > 0 {
 			app.saveWithErrorHandling(ContextWithSourceImageKey(ctx, p.Image), app.ResultStorages, resultKey, blob)
 		}
-		if err != nil && shouldSave {
+		if shouldSave && isUnusableSource(err) {
 			var storageKey = p.Image
 			if app.StoragePathStyle != nil {
 				storageKey = app.StoragePathStyle.Hash(p.Image)

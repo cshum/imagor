@@ -1926,3 +1926,57 @@ func TestProcessSourceReadError(t *testing.T) {
 		assert.Zero(t, stored)
 	})
 }
+
+func TestProcessMarksUnusableSource(t *testing.T) {
+	// No Shutdown: stopping the last processor shuts libvips down for every
+	// test after this one.
+	processor := NewProcessor()
+	require.NoError(t, processor.Startup(context.Background()))
+	limited := NewProcessor(WithMaxResolution(100 * 100))
+	require.NoError(t, limited.Startup(context.Background()))
+
+	load := func(image string) (*imagor.Blob, error) {
+		if image == "cut.jpg" {
+			return truncatedCleanTestBlob(t, "demo1.jpg"), nil
+		}
+		return imagor.NewBlobFromFile(filepath.Join(testDataDir, image)), nil
+	}
+	fitIn := func(image string, filters ...imagorpath.Filter) imagorpath.Params {
+		return imagorpath.Params{Image: image, Width: 100, Height: 100, FitIn: true, Filters: filters}
+	}
+	process := func(p *Processor, blob *imagor.Blob, params imagorpath.Params) error {
+		out, err := p.Process(context.Background(), blob, params, load)
+		require.Error(t, err)
+		assert.Nil(t, out)
+		return err
+	}
+	var unusable imagor.ErrUnusableSource
+
+	t.Run("cut source is marked", func(t *testing.T) {
+		err := process(processor, truncatedCleanTestBlob(t, "demo1.jpg"), fitIn("demo1.jpg"))
+		assert.ErrorAs(t, err, &unusable)
+	})
+	t.Run("unknown format is marked", func(t *testing.T) {
+		err := process(processor, imagor.NewBlobFromBytes([]byte("not an image at all")), fitIn("a.jpg"))
+		assert.ErrorAs(t, err, &unusable)
+		assert.Equal(t, imagor.ErrUnsupportedFormat, imagor.WrapError(err))
+	})
+	t.Run("resolution limit is not marked", func(t *testing.T) {
+		// trim decodes at full size, past the limit.
+		err := process(limited, imagor.NewBlobFromFile(filepath.Join(testDataDir, "demo1.jpg")),
+			imagorpath.Params{Image: "demo1.jpg", Trim: true})
+		assert.NotErrorAs(t, err, &unusable)
+		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)
+	})
+	t.Run("cut watermark is not marked", func(t *testing.T) {
+		err := process(processor, imagor.NewBlobFromFile(filepath.Join(testDataDir, "gopher.png")),
+			fitIn("gopher.png", imagorpath.Filter{Name: "watermark", Args: "cut.jpg,0,0,0"}))
+		assert.NotErrorAs(t, err, &unusable)
+	})
+	t.Run("failed read is not marked", func(t *testing.T) {
+		// The storage save reads the same stream and fails with it, so no copy
+		// is stored to remove.
+		err := process(processor, truncatedTestBlob(t, "demo1.jpg"), fitIn("demo1.jpg"))
+		assert.NotErrorAs(t, err, &unusable)
+	})
+}

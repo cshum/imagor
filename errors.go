@@ -55,6 +55,23 @@ func (p ErrForward) Error() string {
 	return fmt.Sprintf("%s forward %s", errPrefix, imagorpath.GeneratePath(p.Params))
 }
 
+// ErrUnusableSource marks a processing error caused by the source bytes the
+// processor was given, such as a failed decode. imagor removes the stored copy
+// of a source only on this error. Its status and message are Err's.
+type ErrUnusableSource struct {
+	Err error
+}
+
+// Error implements error
+func (e ErrUnusableSource) Error() string {
+	return e.Err.Error()
+}
+
+// Unwrap returns the underlying error
+func (e ErrUnusableSource) Unwrap() error {
+	return e.Err
+}
+
 // Error imagor error convention
 type Error struct {
 	Message string `json:"message,omitempty"`
@@ -93,6 +110,9 @@ func WrapError(err error) Error {
 	if e, ok := err.(Error); ok {
 		return e
 	}
+	if e, ok := err.(ErrUnusableSource); ok {
+		return WrapError(e.Err)
+	}
 	if _, ok := err.(ErrForward); ok {
 		// ErrForward till the end means no supported processor
 		return ErrUnsupportedFormat
@@ -113,4 +133,12 @@ func WrapError(err error) Error {
 	}
 	msg := strings.Replace(err.Error(), "\n", "", -1)
 	return NewError(msg, http.StatusInternalServerError)
+}
+
+// isUnusableSource reports whether a processing error means the source bytes
+// cannot be used: a processor marked it so, or no processor accepted the source.
+func isUnusableSource(err error) bool {
+	var unusable ErrUnusableSource
+	var forward ErrForward
+	return errors.As(err, &unusable) || errors.As(err, &forward)
 }
