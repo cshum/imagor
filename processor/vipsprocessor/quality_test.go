@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// processBytes runs one request against a fixture and returns the encoded bytes.
 func processBytes(t *testing.T, v *Processor, fixture string, filters ...imagorpath.Filter) []byte {
 	t.Helper()
 	buf, err := os.ReadFile(filepath.Join(testDataDir, fixture))
@@ -30,8 +29,6 @@ func filter(name, args string) imagorpath.Filter {
 	return imagorpath.Filter{Name: name, Args: args}
 }
 
-// A configured quality encodes exactly as the same quality() filter would, for
-// the format the image is finally written in.
 func TestWithQualityAppliesToTheOutputFormat(t *testing.T) {
 	plain := NewProcessor()
 	configured := NewProcessor(
@@ -71,7 +68,7 @@ func TestWithQualityAppliesToTheOutputFormat(t *testing.T) {
 	})
 
 	t.Run("fallback format takes its own quality", func(t *testing.T) {
-		// An animated source cannot be JPEG XL, so the fallback is what is written.
+		// Animated, so JPEG XL falls back to WebP.
 		got := processBytes(t, configured, "dancing-banana.gif", filter("format", "jxl"), filter("fallback_format", "webp"))
 		want := processBytes(t, plain, "dancing-banana.gif", filter("format", "webp"), filter("quality", "42"))
 		assert.Equal(t, want, got)

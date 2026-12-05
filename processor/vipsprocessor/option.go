@@ -99,12 +99,9 @@ func WithAvifSpeed(avifSpeed int) Option {
 	}
 }
 
-// WithQuality sets the quality an image is encoded at when it is written in
-// format and the URL has no quality() filter. A quality() filter always wins.
-// The format is the one finally written, after fallback_format, so an animated
-// image falling back from JPEG XL to WebP takes the WebP quality. A format with
-// no quality set keeps the encoder's own default, and a quality outside 1-100
-// is ignored. max_bytes starts from this quality when it is set.
+// WithQuality sets the quality for an output format when the URL has no
+// quality() filter. It applies to the format finally written, after
+// fallback_format. A quality outside 1-100 is ignored.
 func WithQuality(format vips.ImageType, quality int) Option {
 	return func(v *Processor) {
 		if quality >= 1 && quality <= 100 {
