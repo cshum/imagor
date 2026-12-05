@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/cshum/imagor"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"go.uber.org/zap"
 )
 
@@ -94,6 +95,17 @@ func WithAvifSpeed(avifSpeed int) Option {
 	return func(v *Processor) {
 		if avifSpeed >= 0 && avifSpeed <= 9 {
 			v.AvifSpeed = avifSpeed
+		}
+	}
+}
+
+// WithQuality sets the quality for an output format when the URL has no
+// quality() filter. It applies to the format finally written, after
+// fallback_format. A quality outside 1-100 is ignored.
+func WithQuality(format vips.ImageType, quality int) Option {
+	return func(v *Processor) {
+		if quality >= 1 && quality <= 100 {
+			v.Quality[format] = quality
 		}
 	}
 }

@@ -256,6 +256,9 @@ func (v *Processor) Process(
 
 	// Export with max_bytes retry loop
 	params.format = supportedSaveFormat(params.format)
+	if params.quality == 0 {
+		params.quality = v.Quality[params.format]
+	}
 	for {
 		buf, err := v.export(img, params.format, params.compression, params.quality, params.palette, params.bitdepth, params.stripMetadata, params.lossless)
 		if err != nil {
