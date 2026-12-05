@@ -1832,9 +1832,7 @@ func truncatedTestBlob(t *testing.T, image string) *imagor.Blob {
 	})
 }
 
-// truncatedCleanTestBlob ends its source at the truncation point without an
-// error, the way a close-delimited HTTP body that the upstream cut looks to the
-// reader, and declares the truncated length so no size check fires.
+// truncatedCleanTestBlob ends cleanly at 80%, like a cut close-delimited body.
 func truncatedCleanTestBlob(t *testing.T, image string) *imagor.Blob {
 	data, err := os.ReadFile(filepath.Join(testDataDir, image))
 	require.NoError(t, err)
@@ -1845,12 +1843,8 @@ func truncatedCleanTestBlob(t *testing.T, image string) *imagor.Blob {
 }
 
 func TestProcessSourceTruncatedImage(t *testing.T) {
-	// A source that ends cleanly mid-image is not a read error, so nothing else
-	// in the pipeline sees it; the loader has to refuse it or the grey fill is
-	// returned and cached. The fixtures are cut past the start of the pixel
-	// data: a cut inside the header would fail on any fail_on level and prove
-	// nothing. GIF is left out: gifload drops the frames it never received
-	// without an error on any fail_on level.
+	// The cut is past the header, so only fail_on catches it. GIF is left out:
+	// gifload drops missing frames without an error.
 	processor := NewProcessor()
 	require.NoError(t, processor.Startup(context.Background()))
 

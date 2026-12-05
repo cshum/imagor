@@ -328,9 +328,8 @@ func (v *Processor) newThumbnailFromBlob(
 	})
 }
 
-// loadFailOn makes the loader fail on a source that ends before the image does.
-// A truncated source otherwise decodes to a grey fill and is cached as complete.
-// bmpload has no fail_on option and errors on one.
+// loadFailOn refuses a truncated source rather than grey-filling it.
+// bmpload has no fail_on option.
 func loadFailOn(blob *imagor.Blob) vips.FailOn {
 	if blob != nil && blob.BlobType() == imagor.BlobTypeBMP {
 		return vips.FailOnNone

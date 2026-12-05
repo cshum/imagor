@@ -171,8 +171,7 @@ func (v *Processor) Process(
 	// Decode constraints also report into the map for the dispatch loop.
 	img, err := v.loadAndProcess(ctx, blob, p, load, reports)
 	if err != nil {
-		// libvips reports a failed source read as a decode error; the read is the
-		// cause and decides the status.
+		// A failed source read surfaces as a decode error; the read decides the status.
 		if srcErr := srcReads.err(); srcErr != nil {
 			return nil, srcErr
 		}
@@ -255,8 +254,7 @@ func (v *Processor) Process(
 	for {
 		buf, err := v.export(img, params.format, params.compression, params.quality, params.palette, params.bitdepth, params.stripMetadata, params.lossless)
 		if err != nil {
-			// Same as after load: a source that failed partway through surfaces as
-			// a decode error here.
+			// As after load.
 			if srcErr := srcReads.err(); srcErr != nil {
 				return nil, srcErr
 			}
