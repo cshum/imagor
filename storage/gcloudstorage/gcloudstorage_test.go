@@ -85,11 +85,10 @@ func TestGCloudStorage_Path(t *testing.T) {
 			expectedOk: false,
 		},
 		{
-			name:         "dot segments inside the base dir are resolved",
-			baseDir:      "home/imagor",
-			image:        "sub/../photo.jpg",
-			expectedPath: "home/imagor/photo.jpg",
-			expectedOk:   true,
+			name:       "dot segments inside the base dir are refused",
+			baseDir:    "home/imagor",
+			image:      "sub/../photo.jpg",
+			expectedOk: false,
 		},
 	}
 	for _, tt := range tests {

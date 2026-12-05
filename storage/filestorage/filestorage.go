@@ -70,6 +70,9 @@ func (s *FileStorage) Path(image string) (string, bool) {
 // storage paths cannot escape the base directory even when the blacklist
 // configuration does not block dot segments or backslash separators.
 func confineJoin(baseDir, key string) (string, bool) {
+	if imagorpath.HasDotDot(key) {
+		return "", false
+	}
 	p := filepath.Join(baseDir, key)
 	if !withinBase(baseDir, p) {
 		return "", false
