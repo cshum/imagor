@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -124,6 +125,36 @@ type exportParams struct {
 
 // Process implements imagor.Processor interface
 func (v *Processor) Process(
+	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
+) (*imagor.Blob, error) {
+	out, err := v.process(ctx, blob, p, load)
+	if err != nil && ctx.Err() == nil && v.isUnusableSource(err, blob) {
+		return nil, imagor.ErrUnusableSource{Err: err}
+	}
+	return out, err
+}
+
+// isUnusableSource reports whether a libvips failure lies in the source bytes.
+// libvips decodes lazily and an image a filter loads fails the same way, so the
+// error alone cannot tell; the source is decoded again on its own to find out.
+func (v *Processor) isUnusableSource(err error, blob *imagor.Blob) bool {
+	var e imagor.Error
+	if !errors.As(err, &e) || e.Code != http.StatusNotAcceptable ||
+		blob == nil || blob.BlobType() == imagor.BlobTypeEmpty {
+		return false
+	}
+	ctx, srcReads := withSourceReadTracker(withContext(context.Background()))
+	defer contextDone(ctx)
+	img, err := v.NewImage(ctx, blob, 1, 1, 0)
+	if err == nil {
+		defer img.Close()
+		_, err = img.Avg()
+	}
+	// A limit or a failed read says nothing about the bytes.
+	return err != nil && srcReads.err() == nil && !errors.Is(err, imagor.ErrMaxResolutionExceeded)
+}
+
+func (v *Processor) process(
 	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
 ) (*imagor.Blob, error) {
 	ctx, srcReads := withSourceReadTracker(withContext(ctx))

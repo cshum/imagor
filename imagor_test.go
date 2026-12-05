@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1079,7 +1080,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, ErrInternal.Code, w.Code)
 			assert.Equal(t, jsonStr(ErrInternal), w.Body.String())
-			assert.Nil(t, store.getBlob("bond"))
+			assert.NotNil(t, store.getBlob("bond"), "an internal error keeps the stored source")
 		})
 	}
 }
@@ -1274,7 +1275,7 @@ func TestWithStorageHasher(t *testing.T) {
 		})),
 		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
 			if p.Image == "err" {
-				return nil, ErrInternal
+				return nil, ErrUnusableSource{Err: ErrInternal}
 			}
 			return blob, nil
 		})),
@@ -1327,6 +1328,80 @@ func TestWithStorageHasher(t *testing.T) {
 	assert.Equal(t, 1, loadCnt["foo"], 1)
 	assert.Equal(t, 2, loadCnt["bar"], 2)
 	assert.Equal(t, 1, store.delCount("storage:err"))
+}
+
+func TestStoredSourceDeletion(t *testing.T) {
+	newApp := func(store Storage, loads *atomic.Int32, procErr error) *Imagor {
+		return New(
+			WithStorages(store),
+			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+				loads.Add(1)
+				return NewBlobFromBytes([]byte("source")), nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, procErr
+			})),
+			WithUnsafe(true),
+		)
+	}
+	serve := func(app *Imagor) int {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/a.jpg", nil))
+		return w.Code
+	}
+
+	t.Run("an error about the request keeps the stored source", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			err  error
+			code int
+		}{
+			{"resolution limit", ErrMaxResolutionExceeded, 422},
+			{"bad filter", NewError("blurhash requires exactly x and y components", 400), 400},
+			{"timeout", context.DeadlineExceeded, 408},
+			{"internal", ErrInternal, 500},
+			// Unmarked, as when an image a filter loaded is in an unknown format.
+			{"unmarked unsupported format", ErrUnsupportedFormat, 406},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				store := newMapStore()
+				var loads atomic.Int32
+				app := newApp(store, &loads, tt.err)
+				assert.Equal(t, tt.code, serve(app))
+				time.Sleep(10 * time.Millisecond) // a delete would run after the response
+				assert.Equal(t, 0, store.delCount("a.jpg"))
+				assert.Equal(t, tt.code, serve(app))
+				assert.Equal(t, 1, store.saveCount("a.jpg"))
+				assert.Equal(t, int32(1), loads.Load(), "the second request reads the stored source")
+			})
+		}
+	})
+
+	t.Run("an unusable source is deleted", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			err  error
+			code int
+		}{
+			{"decode failure", ErrUnusableSource{Err: NewError("VipsJpeg: Premature end of input file", 406)}, 406},
+			{"unsupported format", ErrUnusableSource{Err: ErrUnsupportedFormat}, 406},
+			{"no processor accepts it", ErrForward{imagorpath.Params{Image: "a.jpg"}}, 406},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				store := newMapStore()
+				var loads atomic.Int32
+				app := newApp(store, &loads, tt.err)
+				assert.Equal(t, tt.code, serve(app))
+				// The delete runs after the response is handed over.
+				require.Eventually(t, func() bool { return store.delCount("a.jpg") == 1 },
+					time.Second, time.Millisecond)
+				_, err := store.Get(nil, "a.jpg")
+				assert.ErrorIs(t, err, ErrNotFound)
+				assert.Equal(t, tt.code, serve(app))
+				assert.Equal(t, int32(2), loads.Load(), "the second request fetches the source again")
+			})
+		}
+	})
 }
 
 func TestClientCancel(t *testing.T) {
