@@ -126,8 +126,6 @@ type exportParams struct {
 func (v *Processor) Process(
 	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
 ) (*imagor.Blob, error) {
-	// imagor skips the loader for any color: source, valid colour or not, so a
-	// nil blob that is not a colour image has nothing to decode.
 	if blob == nil {
 		if _, isColor := parseColorImage(p.Image); !isColor {
 			return nil, imagor.ErrInvalid
