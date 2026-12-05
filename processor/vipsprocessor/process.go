@@ -254,7 +254,7 @@ func (v *Processor) Process(
 	for {
 		buf, err := v.export(img, params.format, params.compression, params.quality, params.palette, params.bitdepth, params.stripMetadata, params.lossless)
 		if err != nil {
-			// As after load.
+			// A source that ends early fails here, at the pixel read; the read decides the status.
 			if srcErr := srcReads.err(); srcErr != nil {
 				return nil, srcErr
 			}
