@@ -140,8 +140,6 @@ HTTP_LOADER_DISABLE=1                  # Disable HTTP Loader entirely
 
 `FILE_SAFE_CHARS`, `S3_SAFE_CHARS`, and `GCLOUD_SAFE_CHARS` control which extra literal characters imagor preserves when normalizing storage keys. Use `[]` to preserve brackets, or `--` to disable escaping.
 
-A key with a `..` segment is refused rather than resolved, so the File, S3 and Google Cloud loaders and storages neither read nor store it. An image whose URL has a `..` segment is still loaded from its source, but it is never kept in or served from storage.
-
 ```dotenv
 FILE_SAFE_CHARS=           # Characters excluded from path escaping. Set -- for no-op
 

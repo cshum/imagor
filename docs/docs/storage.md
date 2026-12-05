@@ -58,6 +58,8 @@ S3_SAFE_CHARS=--
 GCLOUD_SAFE_CHARS=--
 ```
 
+A key with a `..` part is refused, not resolved: `a/../photo.jpg` does not load `photo.jpg`. This keeps two different image URLs from sharing one stored copy.
+
 ## [Storage and Result Storage Path Style](./storage-path-style.md)
 
 Enables additional hashing rules to the storage key when loading and saving images. Accepts `original` (default), `digest`, `suffix`, or `size`.
