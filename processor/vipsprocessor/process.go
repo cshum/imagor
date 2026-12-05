@@ -11,7 +11,7 @@ import (
 	"github.com/cshum/imagor"
 	"github.com/cshum/imagor/imagorpath"
 	"github.com/cshum/imagor/svg"
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"go.uber.org/zap"
 )
 
@@ -171,6 +171,10 @@ func (v *Processor) Process(
 	// Decode constraints also report into the map for the dispatch loop.
 	img, err := v.loadAndProcess(ctx, blob, p, load, reports)
 	if err != nil {
+		// A failed source read surfaces as a decode error; the read decides the status.
+		if srcErr := srcReads.err(); srcErr != nil {
+			return nil, srcErr
+		}
 		return nil, err
 	}
 	defer img.Close()
@@ -250,6 +254,9 @@ func (v *Processor) Process(
 	for {
 		buf, err := v.export(img, params.format, params.compression, params.quality, params.palette, params.bitdepth, params.stripMetadata, params.lossless)
 		if err != nil {
+			if srcErr := srcReads.err(); srcErr != nil {
+				return nil, srcErr
+			}
 			return nil, WrapErr(err)
 		}
 		if params.maxBytes > 0 && !params.lossless && (params.quality > 10 || params.quality == 0) && params.format != vips.ImageTypePng {

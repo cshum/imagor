@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 )
 
 // Global resource tracking context (persists across parent/child)

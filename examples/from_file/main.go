@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 )
 
 // downloadFile helper function to download file from url

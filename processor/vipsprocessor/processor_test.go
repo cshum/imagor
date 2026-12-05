@@ -22,7 +22,7 @@ import (
 	"github.com/cshum/imagor"
 	"github.com/cshum/imagor/imagorpath"
 	"github.com/cshum/imagor/storage/filestorage"
-	"github.com/cshum/vipsgen/v2/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -1830,6 +1830,53 @@ func truncatedTestBlob(t *testing.T, image string) *imagor.Blob {
 			err: io.ErrUnexpectedEOF,
 		}, int64(len(data)), nil
 	})
+}
+
+// truncatedCleanTestBlob ends cleanly at 80%, like a cut close-delimited body.
+func truncatedCleanTestBlob(t *testing.T, image string) *imagor.Blob {
+	data, err := os.ReadFile(filepath.Join(testDataDir, image))
+	require.NoError(t, err)
+	cut := data[:len(data)*8/10]
+	return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(bytes.NewReader(cut)), int64(len(cut)), nil
+	})
+}
+
+func TestProcessSourceTruncatedImage(t *testing.T) {
+	// The cut is past the header, so only fail_on catches it. GIF is left out:
+	// gifload drops missing frames without an error.
+	processor := NewProcessor()
+	require.NoError(t, processor.Startup(context.Background()))
+
+	for _, image := range []string{"Canon_40D.jpg", "gopher.png"} {
+		t.Run(image+" not stored", func(t *testing.T) {
+			resultDir := t.TempDir()
+			app := imagor.New(
+				imagor.WithUnsafe(true),
+				imagor.WithLoaders(loaderFunc(func(r *http.Request, p string) (*imagor.Blob, error) {
+					return truncatedCleanTestBlob(t, image), nil
+				})),
+				imagor.WithProcessors(processor),
+				imagor.WithResultStorages(filestorage.New(resultDir)),
+			)
+			require.NoError(t, app.Startup(context.Background()))
+			t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(
+				http.MethodGet, "/unsafe/fit-in/100x100/"+image, nil))
+			assert.Equal(t, http.StatusNotAcceptable, w.Code)
+
+			stored := 0
+			require.NoError(t, filepath.Walk(resultDir, func(path string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					stored++
+				}
+				return nil
+			}))
+			assert.Zero(t, stored)
+		})
+	}
 }
 
 func TestProcessSourceReadError(t *testing.T) {
