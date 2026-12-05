@@ -58,6 +58,8 @@ S3_SAFE_CHARS=--
 GCLOUD_SAFE_CHARS=--
 ```
 
+A key with a `..` part is refused.
+
 ## [Storage and Result Storage Path Style](./storage-path-style.md)
 
 Enables additional hashing rules to the storage key when loading and saving images. Accepts `original` (default), `digest`, `suffix`, or `size`.

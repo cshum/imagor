@@ -1,7 +1,6 @@
 package imagorpath
 
 import (
-	"path"
 	"strings"
 )
 
@@ -130,14 +129,37 @@ var breaksCleaner = strings.NewReplacer(
 	"\u2029", "",
 )
 
+// escapedDotDot stands in for a ".." segment. Escaping leaves no other
+// source of "%2E" in a key, since a literal '%' is itself escaped.
+const escapedDotDot = "%2E%2E"
+
 // Normalize imagor path to be file path friendly,
-// optional escapeByte func for custom SafeChars
+// optional escapeByte func for custom SafeChars.
+//
+// A ".." segment is kept as "%2E%2E" rather than resolved, so that
+// two different images never share a key: resolving it would let
+// "http://a/../../http:/b/x" climb out of host a and share the key of "http://b/x".
 func Normalize(image string, safeChars SafeChars) string {
-	image = path.Clean(image)
-	image = breaksCleaner.Replace(image)
-	image = strings.Trim(image, "/")
 	if safeChars == nil {
-		return escape(image, defaultSafeChars.ShouldEscape)
+		safeChars = defaultSafeChars
 	}
-	return escape(image, safeChars.ShouldEscape)
+	segs := strings.Split(image, "/")
+	out := segs[:0]
+	for _, seg := range segs {
+		if seg == "" || seg == "." {
+			continue
+		}
+		// Line breaks are removed after dot segments are dropped, as before,
+		// so a ".." they leave behind is escaped as well.
+		if seg = breaksCleaner.Replace(seg); seg == ".." {
+			out = append(out, escapedDotDot)
+		} else {
+			out = append(out, escape(seg, safeChars.ShouldEscape))
+		}
+	}
+	if len(out) == 0 && !strings.HasPrefix(image, "/") {
+		// path.Clean gave "." here before; keep that key.
+		return "."
+	}
+	return strings.Trim(strings.Join(out, "/"), "/")
 }

@@ -86,8 +86,7 @@ func TestFileStore_Path(t *testing.T) {
 			baseDir:    "/home/imagor",
 			baseURI:    "/",
 			image:      "/../../etc/passwd",
-			expected:   "/home/imagor/etc/passwd",
-			expectedOk: true,
+			expectedOk: false,
 		},
 		{
 			name:       "path under must not expose sensitive",

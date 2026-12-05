@@ -148,13 +148,12 @@ func TestS3Store_Path(t *testing.T) {
 			expectedOk:     false,
 		},
 		{
-			name:           "dot segments inside the base dir are resolved",
+			name:           "dot segments inside the base dir are refused",
 			bucket:         "mybucket",
 			baseDir:        "home/imagor",
 			image:          "sub/../photo.jpg",
 			expectedBucket: "mybucket",
-			expectedPath:   "home/imagor/photo.jpg",
-			expectedOk:     true,
+			expectedOk:     false,
 		},
 	}
 	for _, tt := range tests {
