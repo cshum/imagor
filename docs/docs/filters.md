@@ -294,7 +294,7 @@ Scales the image to the specified proportion percentage of the image dimensions.
 
 ### `quality(amount)`
 
-Changes the overall quality of the image. Does nothing for PNG.
+Changes the overall quality of the image. Does nothing for PNG. Without it, the image takes the server's quality for its output format, such as `VIPS_WEBP_QUALITY`, or else the encoder default.
 
 - `amount` — 0 to 100, the quality level in %
 

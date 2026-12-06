@@ -52,6 +52,7 @@ type Processor struct {
 	StripColorProfile    bool
 	StripMetadata        bool
 	AvifSpeed            int
+	Quality              map[vips.ImageType]int
 	VectorDisableTargets int64
 	Unlimited            bool
 	Debug                bool
@@ -79,6 +80,7 @@ func NewProcessor(options ...Option) *Processor {
 		MaxFilterOps:       -1,
 		MaxAnimationFrames: -1,
 		AvifSpeed:          8,
+		Quality:            map[vips.ImageType]int{},
 		Logger:             zap.NewNop(),
 		disableFilters:     map[string]bool{},
 		CacheMaxWidth:      2400,
