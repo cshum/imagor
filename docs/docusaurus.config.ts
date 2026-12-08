@@ -115,10 +115,6 @@ const config: Config = {
               to: "/imagorface",
             },
             {
-              label: "Imagor MCP",
-              to: "/mcp",
-            },
-            {
               label: "Imagor Studio",
               href: "https://studio.imagor.net",
             },
@@ -179,10 +175,6 @@ const config: Config = {
             {
               label: "imagorface",
               to: "/imagorface",
-            },
-            {
-              label: "Imagor MCP",
-              to: "/mcp",
             },
             {
               label: "Imagor Studio",
