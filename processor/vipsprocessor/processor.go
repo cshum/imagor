@@ -429,7 +429,9 @@ func (v *Processor) NewThumbnail(
 		}
 	} else {
 		switch blob.BlobType() {
-		case imagor.BlobTypeJPEG, imagor.BlobTypeWEBP:
+		case imagor.BlobTypeJPEG:
+			img, err = v.newJpegThumbnail(ctx, blob, width, height, crop, size, options)
+		case imagor.BlobTypeWEBP:
 			// Use libvips thumbnail-source loaders when the format supports it.
 			img, err = v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
 		case imagor.BlobTypeGIF, imagor.BlobTypeAVIF, imagor.BlobTypeHEIF:
@@ -443,6 +445,88 @@ func (v *Processor) NewThumbnail(
 		}
 	}
 	return v.CheckResolution(img, WrapErr(err))
+}
+
+// newJpegThumbnail decodes with libjpeg DCT shrink whenever the downscale allows
+// it, where libvips thumbnail would keep a 2x margin. UltraHDR and anything not
+// worth shrinking stay on the thumbnail-source path, which scales the gain map.
+func (v *Processor) newJpegThumbnail(
+	ctx context.Context, blob *imagor.Blob, width, height int, crop vips.Interesting, size vips.Size, options *vips.LoadOptions,
+) (*vips.Image, error) {
+	img, err := v.newImageFromBlob(ctx, blob, &vips.LoadOptions{
+		FailOn: options.FailOn, Unlimited: options.Unlimited, Access: vips.AccessSequential,
+	})
+	if err != nil || img.Format() != vips.ImageTypeJpeg {
+		if img != nil {
+			img.Close()
+		}
+		return v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+	}
+	srcW, srcH := img.Width(), img.PageHeight()
+	orientation := img.Orientation()
+	img.Close()
+	if orientation >= 5 && orientation <= 8 {
+		srcW, srcH = srcH, srcW
+	}
+	shrink := calcJpegShrink(srcW, srcH, width, height, crop, size)
+	if shrink == 1 {
+		return v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+	}
+	src, err := v.newSourceFromBlob(ctx, blob)
+	if err != nil {
+		return nil, err
+	}
+	var access vips.Access
+	if orientation <= 1 && crop != vips.InterestingAttention {
+		access = vips.AccessSequential
+	}
+	if img, err = vips.NewJpegloadSource(src, &vips.JpegloadSourceOptions{
+		Shrink: shrink, Access: access, FailOn: options.FailOn, Unlimited: options.Unlimited,
+	}); err != nil {
+		return nil, err
+	}
+	if crop == vips.InterestingNone && size != vips.SizeForce {
+		scale := 1 / math.Max(shrinkFactor(srcW, width), shrinkFactor(srcH, height))
+		width = max(1, int(math.Round(float64(srcW)*scale)))
+		height = max(1, int(math.Round(float64(srcH)*scale)))
+		size = vips.SizeForce
+	}
+	if err = img.ThumbnailImage(width, &vips.ThumbnailImageOptions{
+		Height: height, Size: size, Crop: crop,
+	}); err != nil {
+		img.Close()
+		return nil, err
+	}
+	return img, nil
+}
+
+// calcJpegShrink returns the libjpeg DCT shrink that keeps the decoded image
+// at least as large as the thumbnail of a srcW x srcH image.
+func calcJpegShrink(srcW, srcH, width, height int, crop vips.Interesting, size vips.Size) int {
+	if size == vips.SizeUp {
+		return 1
+	}
+	wFactor, hFactor := shrinkFactor(srcW, width), shrinkFactor(srcH, height)
+	factor := math.Max(wFactor, hFactor)
+	if (crop != vips.InterestingNone || size == vips.SizeForce) && wFactor > 0 && hFactor > 0 {
+		factor = math.Min(wFactor, hFactor)
+	}
+	switch {
+	case factor >= 9:
+		return 8
+	case factor >= 4.5:
+		return 4
+	case factor >= 2:
+		return 2
+	}
+	return 1
+}
+
+func shrinkFactor(src, target int) float64 {
+	if target <= 0 {
+		return 0
+	}
+	return float64(src) / float64(target)
 }
 
 func (v *Processor) newThumbnailFallback(
