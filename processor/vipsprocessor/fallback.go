@@ -1,14 +1,12 @@
 package vipsprocessor
 
 import (
-	"bytes"
-	"image"
-	"image/draw"
+	"context"
 	"io"
+	"runtime"
 
 	"github.com/cshum/imagor"
 	"github.com/cshum/vipsgen/v2/vips818"
-	"golang.org/x/image/bmp"
 )
 
 // FallbackFunc vips.Image fallback handler when vips.NewImageFromSource failed
@@ -33,36 +31,32 @@ func estimateMaxBMPFileSize(maxResolution int64) int64 {
 }
 
 func (v *Processor) loadImageFromBMP(r io.Reader) (*vips.Image, error) {
-	// bmp.Decode sizes its buffer from the header, so the limits are applied to
-	// DecodeConfig's dimensions first and the bytes it consumed are replayed.
-	var header bytes.Buffer
-	cfg, err := bmp.DecodeConfig(io.TeeReader(r, &header))
+	return v.loadImageFromBMPContext(context.Background(), r)
+}
+
+func (v *Processor) loadImageFromBMPContext(ctx context.Context, r io.Reader) (*vips.Image, error) {
+	pix, err := decodeBMP(r, bmpLimits{
+		unlimited:     v.Unlimited,
+		maxWidth:      v.MaxWidth,
+		maxHeight:     v.MaxHeight,
+		maxResolution: v.MaxResolution,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !v.Unlimited && (cfg.Width > v.MaxWidth || cfg.Height > v.MaxHeight ||
-		int64(cfg.Width)*int64(cfg.Height) > int64(v.MaxResolution)) {
-		return nil, imagor.ErrMaxResolutionExceeded
-	}
-	goImg, err := bmp.Decode(io.MultiReader(&header, r))
-	if err != nil {
-		return nil, err
-	}
-	rect := goImg.Bounds()
-	size := rect.Size()
-	// Second check against the image Decode returned.
-	if !v.Unlimited && (size.X > v.MaxWidth || size.Y > v.MaxHeight ||
-		int64(size.X)*int64(size.Y) > int64(v.MaxResolution)) {
-		return nil, imagor.ErrMaxResolutionExceeded
-	}
-	rgba, ok := goImg.(*image.RGBA)
-	if !ok {
-		rgba = image.NewRGBA(rect)
-		draw.Draw(rgba, rect, goImg, rect.Min, draw.Src)
-	}
-	img, err := vips.NewImageFromMemoryCopy(rgba.Pix, size.X, size.Y, 4)
-	if err != nil {
-		return nil, err
+	var img *vips.Image
+	if hasContextResource(ctx) {
+		img, err = vips.NewImageFromMemory(pix.data, pix.width, pix.height, pix.bands)
+		if err != nil {
+			return nil, err
+		}
+		// libvips reads the buffer lazily and the Copy below drops it.
+		contextDefer(ctx, func() { runtime.KeepAlive(pix.data) })
+	} else {
+		img, err = vips.NewImageFromMemoryCopy(pix.data, pix.width, pix.height, pix.bands)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Raw images are tagged multiband; BMP pixels are sRGB.
 	if copied, copyErr := img.Copy(&vips.CopyOptions{
@@ -72,6 +66,20 @@ func (v *Processor) loadImageFromBMP(r io.Reader) (*vips.Image, error) {
 		return copied, nil
 	}
 	return img, nil
+}
+
+func (v *Processor) loadImageFromBMPBlob(ctx context.Context, blob *imagor.Blob) (*vips.Image, error) {
+	if !v.Unlimited && blob.Size() > estimateMaxBMPFileSize(int64(v.MaxResolution)) {
+		return nil, imagor.ErrMaxResolutionExceeded
+	}
+	r, _, err := blob.NewReader()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = r.Close()
+	}()
+	return v.loadImageFromBMPContext(ctx, r)
 }
 
 // fallbackBufferLimit is the memory a decode at MaxResolution would cost;
@@ -84,21 +92,8 @@ func (v *Processor) fallbackBufferLimit() int64 {
 }
 
 func (v *Processor) bmpFallbackFunc(blob *imagor.Blob, _ *vips.LoadOptions) (*vips.Image, error) {
-	if blob.BlobType() == imagor.BlobTypeBMP {
-		// loadImageFromBMP checks what the file declares; this only keeps an
-		// oversized one from being read.
-		if !v.Unlimited && blob.Size() > estimateMaxBMPFileSize(int64(v.MaxResolution)) {
-			return nil, imagor.ErrMaxResolutionExceeded
-		}
-		r, _, err := blob.NewReader()
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			_ = r.Close()
-		}()
-		return v.loadImageFromBMP(r)
-	} else {
+	if blob.BlobType() != imagor.BlobTypeBMP {
 		return nil, imagor.ErrUnsupportedFormat
 	}
+	return v.loadImageFromBMPBlob(context.Background(), blob)
 }

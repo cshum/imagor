@@ -2,6 +2,7 @@ package vipsprocessor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -64,10 +65,13 @@ type Processor struct {
 	CacheTTL       time.Duration
 	CacheFormat    imagor.BlobType // BlobTypeMemory (default, raw pixels), BlobTypeWEBP, BlobTypePNG
 
-	disableFilters map[string]bool
-	cache          *imageCache
-	cacheSF        singleflight.Group
-	hasDcrawload   bool
+	disableFilters   map[string]bool
+	cache            *imageCache
+	cacheSF          singleflight.Group
+	hasDcrawload     bool
+	hasMagickload    bool
+	directBMP        bool
+	forceBmpFallback bool
 }
 
 // NewProcessor create Processor
@@ -171,8 +175,10 @@ func (v *Processor) Startup(ctx context.Context) error {
 	if v.hasDcrawload {
 		v.Logger.Debug("dcrawload support enabled")
 	}
+	v.hasMagickload = vips.HasOperation("magickload_buffer")
 	if v.FallbackFunc == nil {
-		if vips.HasOperation("magickload_buffer") {
+		v.directBMP = true
+		if v.hasMagickload {
 			v.FallbackFunc = func(blob *imagor.Blob, options *vips.LoadOptions) (*vips.Image, error) {
 				return bufferFallbackFunc(blob, options, v.fallbackBufferLimit())
 			}
@@ -285,6 +291,12 @@ func (v *Processor) newImageFromBlob(
 			return img, nil
 		}
 		// dcrawload failed — it's a real TIFF or unsupported, proceed with normal loading
+	}
+	if blob.BlobType() == imagor.BlobTypeBMP && v.directBMP {
+		img, err := v.loadImageFromBMPBlob(ctx, blob)
+		if !errors.Is(err, errUnsupportedBMP) || !v.hasMagickload || v.forceBmpFallback {
+			return img, err
+		}
 	}
 	src, err := v.newSourceFromBlob(ctx, blob)
 	if err != nil {

@@ -895,7 +895,6 @@ func TestProcessor(t *testing.T) {
 		assert.Equal(t, 422, w.Code)
 	})
 	t.Run("bmp fallback header guard", func(t *testing.T) {
-		// bmp.Decode allocates from the header, so the declared size must be refused.
 		p := NewProcessor()
 		_, err := p.loadImageFromBMP(bytes.NewReader(bmpHeaderOnly(40000, 40000)))
 		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)

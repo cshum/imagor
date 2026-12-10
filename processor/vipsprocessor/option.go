@@ -220,6 +220,8 @@ func WithMaxResolution(res int) Option {
 // WithForceBmpFallback force with BMP fallback
 func WithForceBmpFallback() Option {
 	return func(v *Processor) {
+		v.forceBmpFallback = true
+		v.directBMP = true
 		v.FallbackFunc = v.bmpFallbackFunc
 	}
 }

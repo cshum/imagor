@@ -32,6 +32,14 @@ func contextDefer(ctx context.Context, cb func()) {
 	}
 }
 
+func hasContextResource(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, ok := ctx.Value(contextResourceKey{}).(*contextResource)
+	return ok
+}
+
 // contextDone closes all tracked resources (global)
 func contextDone(ctx context.Context) {
 	if r, ok := ctx.Value(contextResourceKey{}).(*contextResource); ok {
