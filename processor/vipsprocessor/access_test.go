@@ -31,6 +31,7 @@ var sequentialAccessFiles = []string{
 
 func TestNewThumbnailSequentialAccess(t *testing.T) {
 	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
 	crops := []vips.Interesting{
 		vips.InterestingNone, vips.InterestingCentre, vips.InterestingLow,
 		vips.InterestingHigh, vips.InterestingAttention,
@@ -58,6 +59,7 @@ func TestNewThumbnailSequentialAccess(t *testing.T) {
 
 func TestProcessSequentialAccess(t *testing.T) {
 	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
 	paths := []string{
 		"-0x-0",
 		"filters:blur(3):round_corner(20)",
@@ -89,6 +91,7 @@ func TestProcessSequentialAccess(t *testing.T) {
 
 func TestProcessSequentialAccessAutoRotate(t *testing.T) {
 	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
 	for _, file := range []string{"gopher-exif-orientation-cw90.png", "gopher-landscape-exif-cw90.png"} {
 		img, err := vips.NewImageFromFile(filepath.Join(testDataDir, file), nil)
 		require.NoError(t, err)
