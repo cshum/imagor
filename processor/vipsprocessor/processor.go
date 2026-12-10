@@ -555,7 +555,30 @@ func (v *Processor) CheckResolution(img *vips.Image, err error) (*vips.Image, er
 }
 
 func isMultiPage(blob *imagor.Blob, n, page int) bool {
-	return blob != nil && (blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) && ((n != 1 && n != 0) || (page != 1 && page != 0))
+	if blob == nil || !(blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) {
+		return false
+	}
+	if page != 1 && page != 0 {
+		return true
+	}
+	if n == 1 || n == 0 {
+		return false
+	}
+	return blob.BlobType() != imagor.BlobTypeWEBP || !isStaticWebP(blob.Sniff())
+}
+
+// isStaticWebP reports whether a RIFF/WEBP header has no animation flag (RFC 9649).
+func isStaticWebP(b []byte) bool {
+	if len(b) < 21 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+		return false
+	}
+	switch string(b[12:16]) {
+	case "VP8 ", "VP8L":
+		return true
+	case "VP8X":
+		return b[20]&0x02 == 0
+	}
+	return false
 }
 
 func applyMultiPageOptions(params *vips.LoadOptions, n, page int) {
