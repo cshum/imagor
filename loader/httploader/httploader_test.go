@@ -1286,11 +1286,12 @@ func TestDefaultTransportAndClientReuse(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 100, transport.MaxIdleConnsPerHost)
 	assert.True(t, transport.DisableCompression)
-	assert.Same(t, loader.httpClient(), loader.httpClient())
+	require.NotNil(t, loader.client)
+	assert.Same(t, transport, loader.client.Transport)
 
-	loader.Transport = testTransport{"https://foo.bar/baz.jpg": "ok"}
+	custom := New(WithTransport(testTransport{"https://foo.bar/baz.jpg": "ok"}))
 	r := httptest.NewRequest(http.MethodGet, "https://example.com/imagor", nil)
-	b, err := loader.Get(r, "https://foo.bar/baz.jpg")
+	b, err := custom.Get(r, "https://foo.bar/baz.jpg")
 	require.NoError(t, err)
 	buf, err := b.ReadAll()
 	require.NoError(t, err)

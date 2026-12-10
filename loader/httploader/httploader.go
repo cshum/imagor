@@ -131,35 +131,11 @@ func New(options ...Option) *HTTPLoader {
 			}
 		}
 	}
-	h.client = h.newClient()
-	return h
-}
-
-func (h *HTTPLoader) newClient() *http.Client {
-	return &http.Client{
-		Transport:     loaderTransport{h},
+	h.client = &http.Client{
+		Transport:     h.Transport,
 		CheckRedirect: h.checkRedirect,
 	}
-}
-
-func (h *HTTPLoader) httpClient() *http.Client {
-	if h.client != nil {
-		return h.client
-	}
-	return h.newClient()
-}
-
-// loaderTransport reads HTTPLoader.Transport per request, so the shared client
-// follows a Transport replaced after New.
-type loaderTransport struct {
-	h *HTTPLoader
-}
-
-func (t loaderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.h.Transport == nil {
-		return http.DefaultTransport.RoundTrip(r)
-	}
-	return t.h.Transport.RoundTrip(r)
+	return h
 }
 
 // parseAndValidateURL validates and normalizes the image URL
@@ -221,13 +197,12 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 		return nil, err
 	}
 
-	client := h.httpClient()
 	if h.MaxAllowedSize > 0 {
 		req, err := h.newRequest(r, http.MethodHead, image)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +222,7 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 	var blob *imagor.Blob
 	var once sync.Once
 	blob = imagor.NewBlob(func() (io.ReadCloser, int64, error) {
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			if errors.Is(err, ErrUnauthorizedRequest) {
 				err = imagor.NewError(
@@ -499,9 +474,7 @@ func (h *HTTPLoader) Stat(ctx context.Context, image string) (*imagor.Stat, erro
 		req.Header.Set(key, value)
 	}
 
-	client := h.httpClient()
-
-	resp, err := client.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
