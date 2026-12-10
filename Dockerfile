@@ -17,7 +17,7 @@ ENV GOPATH=/go
 ENV PATH=/usr/local/go/bin:/go/bin:$PATH
 ENV CGO_ENABLED=1
 ENV PKG_CONFIG_PATH=/opt/imagor/lib/pkgconfig
-ENV CGO_CFLAGS=-I/opt/imagor/include
+ENV CGO_CFLAGS="-O3 -I/opt/imagor/include"
 ENV CGO_LDFLAGS="-L/opt/imagor/lib -Wl,-rpath,/opt/imagor/lib"
 
 WORKDIR ${GOPATH}/src/github.com/cshum/imagor

@@ -8,6 +8,18 @@ import (
 
 const asyncChunkSize = 32 << 10
 
+var chunkPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, asyncChunkSize)
+		return &buf
+	},
+}
+
+func putChunk(buf []byte) {
+	buf = buf[:cap(buf)]
+	chunkPool.Put(&buf)
+}
+
 // AsyncReadSeeker provides a seekable view over a non-seekable reader while
 // filling chunk buffers in the background.
 type AsyncReadSeeker struct {
@@ -47,18 +59,21 @@ func (s *AsyncReadSeeker) fill() {
 		return
 	}
 	for {
-		buf := make([]byte, asyncChunkSize)
+		buf := *chunkPool.Get().(*[]byte)
 		n, err := source.Read(buf)
 
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
+			putChunk(buf)
 			return
 		}
 		if n > 0 {
 			s.chunkStart = append(s.chunkStart, s.bytesRead)
 			s.chunks = append(s.chunks, buf[:n])
 			s.bytesRead += int64(n)
+		} else {
+			putChunk(buf)
 		}
 		if err != nil {
 			s.finished = true
@@ -206,10 +221,14 @@ func (s *AsyncReadSeeker) Close() error {
 		return nil
 	}
 	s.closed = true
+	chunks := s.chunks
 	s.chunks = nil
 	src := s.detachSourceLocked()
 	s.cond.Broadcast()
 	s.mu.Unlock()
+	for _, chunk := range chunks {
+		putChunk(chunk)
+	}
 	if src != nil {
 		return src.Close()
 	}
