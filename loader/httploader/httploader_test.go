@@ -1279,3 +1279,21 @@ func TestHTTPLoader_StatWithAllowedSources(t *testing.T) {
 		assert.Nil(t, stat)
 	})
 }
+
+func TestDefaultTransportAndClientReuse(t *testing.T) {
+	loader := New()
+	transport, ok := loader.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Equal(t, 100, transport.MaxIdleConnsPerHost)
+	assert.True(t, transport.DisableCompression)
+	require.NotNil(t, loader.client)
+	assert.Same(t, transport, loader.client.Transport)
+
+	custom := New(WithTransport(testTransport{"https://foo.bar/baz.jpg": "ok"}))
+	r := httptest.NewRequest(http.MethodGet, "https://example.com/imagor", nil)
+	b, err := custom.Get(r, "https://foo.bar/baz.jpg")
+	require.NoError(t, err)
+	buf, err := b.ReadAll()
+	require.NoError(t, err)
+	assert.Equal(t, "ok", string(buf))
+}

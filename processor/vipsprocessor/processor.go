@@ -2,6 +2,7 @@ package vipsprocessor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -64,10 +65,13 @@ type Processor struct {
 	CacheTTL       time.Duration
 	CacheFormat    imagor.BlobType // BlobTypeMemory (default, raw pixels), BlobTypeWEBP, BlobTypePNG
 
-	disableFilters map[string]bool
-	cache          *imageCache
-	cacheSF        singleflight.Group
-	hasDcrawload   bool
+	disableFilters   map[string]bool
+	cache            *imageCache
+	cacheSF          singleflight.Group
+	hasDcrawload     bool
+	hasMagickload    bool
+	directBMP        bool
+	forceBmpFallback bool
 }
 
 // NewProcessor create Processor
@@ -132,6 +136,17 @@ func NewProcessor(options ...Option) *Processor {
 	return v
 }
 
+func (v *Processor) vipsConfig() *vips.Config {
+	return &vips.Config{
+		MaxCacheFiles:        v.MaxCacheFiles,
+		MaxCacheMem:          v.MaxCacheMem,
+		MaxCacheSize:         v.MaxCacheSize,
+		ConcurrencyLevel:     v.Concurrency,
+		VectorEnabled:        true,
+		VectorDisableTargets: v.VectorDisableTargets,
+	}
+}
+
 // Startup implements imagor.Processor interface
 func (v *Processor) Startup(ctx context.Context) error {
 	processorLock.Lock()
@@ -154,20 +169,16 @@ func (v *Processor) Startup(ctx context.Context) error {
 				v.Logger.Warn(domain, zap.String("log", msg))
 			}, vips.LogLevelError)
 		}
-		vips.Startup(&vips.Config{
-			MaxCacheFiles:        v.MaxCacheFiles,
-			MaxCacheMem:          v.MaxCacheMem,
-			MaxCacheSize:         v.MaxCacheSize,
-			ConcurrencyLevel:     v.Concurrency,
-			VectorDisableTargets: v.VectorDisableTargets,
-		})
+		vips.Startup(v.vipsConfig())
 	}
 	v.hasDcrawload = vips.HasOperation("dcrawload_source")
 	if v.hasDcrawload {
 		v.Logger.Debug("dcrawload support enabled")
 	}
+	v.hasMagickload = vips.HasOperation("magickload_buffer")
 	if v.FallbackFunc == nil {
-		if vips.HasOperation("magickload_buffer") {
+		v.directBMP = true
+		if v.hasMagickload {
 			v.FallbackFunc = func(blob *imagor.Blob, options *vips.LoadOptions) (*vips.Image, error) {
 				return bufferFallbackFunc(blob, options, v.fallbackBufferLimit())
 			}
@@ -281,6 +292,12 @@ func (v *Processor) newImageFromBlob(
 		}
 		// dcrawload failed — it's a real TIFF or unsupported, proceed with normal loading
 	}
+	if blob.BlobType() == imagor.BlobTypeBMP && v.directBMP {
+		img, err := v.loadImageFromBMPBlob(ctx, blob)
+		if !errors.Is(err, errUnsupportedBMP) || !v.hasMagickload || v.forceBmpFallback {
+			return img, err
+		}
+	}
 	src, err := v.newSourceFromBlob(ctx, blob)
 	if err != nil {
 		return nil, err
@@ -377,6 +394,7 @@ func (v *Processor) NewThumbnail(
 	var img *vips.Image
 	if isMultiPage(blob, n, page) {
 		applyMultiPageOptions(options, n, page)
+		options.Access = vips.AccessSequential
 		if crop == vips.InterestingNone || size == vips.SizeForce {
 			if img, err = v.newImageFromBlob(ctx, blob, options); err != nil {
 				return nil, WrapErr(err)
@@ -419,10 +437,10 @@ func (v *Processor) NewThumbnail(
 		case imagor.BlobTypeGIF, imagor.BlobTypeAVIF, imagor.BlobTypeHEIF:
 			// No shrink-on-load: check the declared size, and ask for the main
 			// image rather than an embedded thumbnail.
-			options.Access = vips.AccessSequential
 			options.Thumbnail = false
 			fallthrough
 		default:
+			options.Access = vips.AccessSequential
 			img, err = v.newThumbnailFallback(ctx, blob, width, height, crop, size, options)
 		}
 	}
@@ -639,7 +657,30 @@ func (v *Processor) CheckResolution(img *vips.Image, err error) (*vips.Image, er
 }
 
 func isMultiPage(blob *imagor.Blob, n, page int) bool {
-	return blob != nil && (blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) && ((n != 1 && n != 0) || (page != 1 && page != 0))
+	if blob == nil || !(blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) {
+		return false
+	}
+	if page != 1 && page != 0 {
+		return true
+	}
+	if n == 1 || n == 0 {
+		return false
+	}
+	return blob.BlobType() != imagor.BlobTypeWEBP || !isStaticWebP(blob.Sniff())
+}
+
+// isStaticWebP reports whether a RIFF/WEBP header has no animation flag (RFC 9649).
+func isStaticWebP(b []byte) bool {
+	if len(b) < 21 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+		return false
+	}
+	switch string(b[12:16]) {
+	case "VP8 ", "VP8L":
+		return true
+	case "VP8X":
+		return b[20]&0x02 == 0
+	}
+	return false
 }
 
 func applyMultiPageOptions(params *vips.LoadOptions, n, page int) {
