@@ -348,3 +348,51 @@ func TestMemoryBuffer_Seek(t *testing.T) {
 		}
 	}
 }
+
+func TestAsyncReadSeeker_CloseWhileFilling(t *testing.T) {
+	pr, pw := io.Pipe()
+	go func() {
+		chunk := bytes.Repeat([]byte("x"), 1024)
+		for {
+			if _, err := pw.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	s := NewAsync(pr, 1<<20)
+	buf := make([]byte, 4096)
+	_, err := io.ReadFull(s, buf)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	_, err = s.Read(buf)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestAsyncReadSeeker_RepeatedCycles(t *testing.T) {
+	data := make([]byte, 3*asyncChunkSize+123)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				s := NewAsync(io.NopCloser(bytes.NewReader(data)), int64(len(data)))
+				head := make([]byte, 100)
+				_, err := io.ReadFull(s, head)
+				assert.NoError(t, err)
+				assert.Equal(t, data[:100], head)
+				off := int64(asyncChunkSize - 10)
+				_, err = s.Seek(off, io.SeekStart)
+				assert.NoError(t, err)
+				rest, err := io.ReadAll(s)
+				assert.NoError(t, err)
+				assert.Equal(t, data[off:], rest)
+				assert.NoError(t, s.Close())
+			}
+		}()
+	}
+	wg.Wait()
+}

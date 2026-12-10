@@ -713,3 +713,46 @@ func TestBlobReadAllDeclaredSize(t *testing.T) {
 		assert.Equal(t, body, buf)
 	})
 }
+
+func TestNewBlobFromBytes_ReaderImplementsWriterTo(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 10000)
+	r, size, err := NewBlobFromBytes(data).NewReader()
+	require.NoError(t, err)
+	defer r.Close()
+	assert.Equal(t, int64(len(data)), size)
+	_, ok := r.(io.WriterTo)
+	require.True(t, ok)
+	var buf bytes.Buffer
+	n, err := io.Copy(&buf, r)
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(data)), n)
+	assert.Equal(t, data, buf.Bytes())
+}
+
+func TestBlobNewReadSeeker_ReusesInitialSeekableReader(t *testing.T) {
+	data := []byte("0123456789")
+	var opens atomic.Int32
+	b := &Blob{newReader: func() (io.ReadCloser, int64, error) {
+		opens.Add(1)
+		return &readSeekNopCloser{ReadSeeker: bytes.NewReader(data)}, int64(len(data)), nil
+	}}
+
+	rs, size, err := b.NewReadSeeker()
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(data)), size)
+	assert.Equal(t, int32(1), opens.Load())
+	buf, err := io.ReadAll(rs)
+	require.NoError(t, err)
+	assert.Equal(t, data, buf)
+	require.NoError(t, rs.Close())
+
+	rs, _, err = b.NewReadSeeker()
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), opens.Load())
+	_, err = rs.Seek(5, io.SeekStart)
+	require.NoError(t, err)
+	buf, err = io.ReadAll(rs)
+	require.NoError(t, err)
+	assert.Equal(t, data[5:], buf)
+	require.NoError(t, rs.Close())
+}

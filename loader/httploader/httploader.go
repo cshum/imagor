@@ -100,6 +100,7 @@ type HTTPLoader struct {
 	BaseURL *url.URL
 
 	accepts []string
+	client  *http.Client
 }
 
 // New creates HTTPLoader
@@ -113,6 +114,8 @@ func New(options ...Option) *HTTPLoader {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	dialer := &net.Dialer{Control: h.DialControl}
 	transport.DialContext = dialer.DialContext
+	transport.MaxIdleConnsPerHost = 100
+	transport.DisableCompression = true
 	h.Transport = transport
 
 	for _, option := range options {
@@ -127,6 +130,10 @@ func New(options ...Option) *HTTPLoader {
 				h.accepts = append(h.accepts, typ)
 			}
 		}
+	}
+	h.client = &http.Client{
+		Transport:     h.Transport,
+		CheckRedirect: h.checkRedirect,
 	}
 	return h
 }
@@ -190,16 +197,12 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 		return nil, err
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
 	if h.MaxAllowedSize > 0 {
 		req, err := h.newRequest(r, http.MethodHead, image)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -219,7 +222,7 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 	var blob *imagor.Blob
 	var once sync.Once
 	blob = imagor.NewBlob(func() (io.ReadCloser, int64, error) {
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			if errors.Is(err, ErrUnauthorizedRequest) {
 				err = imagor.NewError(
@@ -471,12 +474,7 @@ func (h *HTTPLoader) Stat(ctx context.Context, image string) (*imagor.Stat, erro
 		req.Header.Set(key, value)
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
-
-	resp, err := client.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
