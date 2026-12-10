@@ -94,3 +94,28 @@ func TestWithOption(t *testing.T) {
 		assert.Equal(t, 400, v2.DetectorProbeSize) // unchanged default
 	})
 }
+
+func TestVipsConfig(t *testing.T) {
+	t.Run("vector enabled by default", func(t *testing.T) {
+		cfg := NewProcessor().vipsConfig()
+		assert.True(t, cfg.VectorEnabled)
+		assert.Equal(t, int64(0), cfg.VectorDisableTargets)
+	})
+	t.Run("vector disable targets passed through", func(t *testing.T) {
+		cfg := NewProcessor(
+			WithConcurrency(2),
+			WithMaxCacheFiles(10),
+			WithMaxCacheMem(501),
+			WithMaxCacheSize(500),
+			WithVectorDisableTargets(167772160),
+		).vipsConfig()
+		assert.Equal(t, &vips.Config{
+			MaxCacheFiles:        10,
+			MaxCacheMem:          501,
+			MaxCacheSize:         500,
+			ConcurrencyLevel:     2,
+			VectorEnabled:        true,
+			VectorDisableTargets: 167772160,
+		}, cfg)
+	})
+}

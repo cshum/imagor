@@ -132,6 +132,17 @@ func NewProcessor(options ...Option) *Processor {
 	return v
 }
 
+func (v *Processor) vipsConfig() *vips.Config {
+	return &vips.Config{
+		MaxCacheFiles:        v.MaxCacheFiles,
+		MaxCacheMem:          v.MaxCacheMem,
+		MaxCacheSize:         v.MaxCacheSize,
+		ConcurrencyLevel:     v.Concurrency,
+		VectorEnabled:        true,
+		VectorDisableTargets: v.VectorDisableTargets,
+	}
+}
+
 // Startup implements imagor.Processor interface
 func (v *Processor) Startup(ctx context.Context) error {
 	processorLock.Lock()
@@ -154,13 +165,7 @@ func (v *Processor) Startup(ctx context.Context) error {
 				v.Logger.Warn(domain, zap.String("log", msg))
 			}, vips.LogLevelError)
 		}
-		vips.Startup(&vips.Config{
-			MaxCacheFiles:        v.MaxCacheFiles,
-			MaxCacheMem:          v.MaxCacheMem,
-			MaxCacheSize:         v.MaxCacheSize,
-			ConcurrencyLevel:     v.Concurrency,
-			VectorDisableTargets: v.VectorDisableTargets,
-		})
+		vips.Startup(v.vipsConfig())
 	}
 	v.hasDcrawload = vips.HasOperation("dcrawload_source")
 	if v.hasDcrawload {
