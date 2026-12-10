@@ -567,8 +567,7 @@ func isMultiPage(blob *imagor.Blob, n, page int) bool {
 	return blob.BlobType() != imagor.BlobTypeWEBP || !isStaticWebP(blob.Sniff())
 }
 
-// isStaticWebP reports whether a RIFF/WEBP header (RFC 9649) is known to hold a
-// single frame. Short or unrecognised headers are treated as animated.
+// isStaticWebP reports whether a RIFF/WEBP header has no animation flag (RFC 9649).
 func isStaticWebP(b []byte) bool {
 	if len(b) < 21 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
 		return false
