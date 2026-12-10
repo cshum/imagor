@@ -377,6 +377,7 @@ func (v *Processor) NewThumbnail(
 	var img *vips.Image
 	if isMultiPage(blob, n, page) {
 		applyMultiPageOptions(options, n, page)
+		options.Access = vips.AccessSequential
 		if crop == vips.InterestingNone || size == vips.SizeForce {
 			if img, err = v.newImageFromBlob(ctx, blob, options); err != nil {
 				return nil, WrapErr(err)
@@ -417,10 +418,10 @@ func (v *Processor) NewThumbnail(
 		case imagor.BlobTypeGIF, imagor.BlobTypeAVIF, imagor.BlobTypeHEIF:
 			// No shrink-on-load: check the declared size, and ask for the main
 			// image rather than an embedded thumbnail.
-			options.Access = vips.AccessSequential
 			options.Thumbnail = false
 			fallthrough
 		default:
+			options.Access = vips.AccessSequential
 			img, err = v.newThumbnailFallback(ctx, blob, width, height, crop, size, options)
 		}
 	}
