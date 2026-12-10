@@ -512,9 +512,9 @@ func calcJpegShrink(srcW, srcH, width, height int, crop vips.Interesting, size v
 		factor = math.Min(wFactor, hFactor)
 	}
 	switch {
-	case factor >= 8:
+	case factor >= 9:
 		return 8
-	case factor >= 4:
+	case factor >= 4.5:
 		return 4
 	case factor >= 2:
 		return 2
