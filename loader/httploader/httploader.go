@@ -100,6 +100,7 @@ type HTTPLoader struct {
 	BaseURL *url.URL
 
 	accepts []string
+	client  *http.Client
 }
 
 // New creates HTTPLoader
@@ -113,6 +114,8 @@ func New(options ...Option) *HTTPLoader {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	dialer := &net.Dialer{Control: h.DialControl}
 	transport.DialContext = dialer.DialContext
+	transport.MaxIdleConnsPerHost = 100
+	transport.DisableCompression = true
 	h.Transport = transport
 
 	for _, option := range options {
@@ -128,7 +131,35 @@ func New(options ...Option) *HTTPLoader {
 			}
 		}
 	}
+	h.client = h.newClient()
 	return h
+}
+
+func (h *HTTPLoader) newClient() *http.Client {
+	return &http.Client{
+		Transport:     loaderTransport{h},
+		CheckRedirect: h.checkRedirect,
+	}
+}
+
+func (h *HTTPLoader) httpClient() *http.Client {
+	if h.client != nil {
+		return h.client
+	}
+	return h.newClient()
+}
+
+// loaderTransport reads HTTPLoader.Transport per request, so the shared client
+// follows a Transport replaced after New.
+type loaderTransport struct {
+	h *HTTPLoader
+}
+
+func (t loaderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.h.Transport == nil {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	return t.h.Transport.RoundTrip(r)
 }
 
 // parseAndValidateURL validates and normalizes the image URL
@@ -190,10 +221,7 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 		return nil, err
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
+	client := h.httpClient()
 	if h.MaxAllowedSize > 0 {
 		req, err := h.newRequest(r, http.MethodHead, image)
 		if err != nil {
@@ -471,10 +499,7 @@ func (h *HTTPLoader) Stat(ctx context.Context, image string) (*imagor.Stat, erro
 		req.Header.Set(key, value)
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
+	client := h.httpClient()
 
 	resp, err := client.Do(req)
 	if err != nil {

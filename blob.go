@@ -129,8 +129,7 @@ func NewBlobFromJsonMarshal(v any) *Blob {
 		blobType: BlobTypeJSON,
 		fanout:   false,
 		newReader: func() (io.ReadCloser, int64, error) {
-			rs := bytes.NewReader(buf)
-			return &readSeekNopCloser{ReadSeeker: rs}, size, err
+			return bytesReadCloser{bytes.NewReader(buf)}, size, err
 		},
 	}
 }
@@ -141,8 +140,7 @@ func NewBlobFromBytes(buf []byte) *Blob {
 	return &Blob{
 		fanout: false,
 		newReader: func() (io.ReadCloser, int64, error) {
-			rs := bytes.NewReader(buf)
-			return &readSeekNopCloser{ReadSeeker: rs}, size, nil
+			return bytesReadCloser{bytes.NewReader(buf)}, size, nil
 		},
 	}
 }
@@ -222,6 +220,12 @@ type readSeekNopCloser struct {
 }
 
 func (readSeekNopCloser) Close() error { return nil }
+
+type bytesReadCloser struct {
+	*bytes.Reader
+}
+
+func (bytesReadCloser) Close() error { return nil }
 
 // hybridReadSeeker starts on a shared forward-only reader and only opens a
 // dedicated seekable clone if a caller actually seeks. This keeps the fanout
@@ -646,6 +650,15 @@ func (b *Blob) NewReader() (reader io.ReadCloser, size int64, err error) {
 func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	b.init()
 	if b.newReadSeeker != nil {
+		b.readerMu.Lock()
+		if rs, ok := b.initReader.(io.ReadSeekCloser); ok {
+			if _, err := rs.Seek(0, io.SeekStart); err == nil {
+				b.initReader = nil
+				b.readerMu.Unlock()
+				return rs, b.size, b.err
+			}
+		}
+		b.readerMu.Unlock()
 		return b.newReadSeeker()
 	}
 	// For non-seekable sources, simulate seek over the existing reader rather than
