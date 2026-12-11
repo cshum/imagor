@@ -36,7 +36,7 @@ export const faqSchema = {
       name: 'What makes imagor fast?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'imagor combines libvips, generated vipsgen Go bindings, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, pooled HTTP and streaming buffers, and Highway SIMD vectorization enabled by default.',
+        text: 'imagor uses vipsgen, a generated Go binding for libvips with native streaming source support, paired with pooled HTTP and streaming buffers, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, and Highway SIMD vectorization enabled by default.',
       },
     },
     {
@@ -96,7 +96,7 @@ export const articleSchema = {
 
 # Benchmarks
 
-imagor pairs [libvips](https://github.com/libvips/libvips) with generated Go bindings from [vipsgen](https://github.com/cshum/vipsgen) and a streamed HTTP pipeline. This page summarizes measured throughput on AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) against imgproxy and thumbor.
+imagor uses [vipsgen](https://github.com/cshum/vipsgen), a generated Go binding for [libvips](https://github.com/libvips/libvips), together with a streamed HTTP pipeline. This page summarizes measured throughput on AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) against imgproxy and thumbor.
 
 ## Benchmark summary
 
@@ -193,7 +193,7 @@ xychart-beta
 
 ## Why imagor is fast
 
-imagor delegates decoding, resizing, and encoding to libvips through [vipsgen](https://github.com/cshum/vipsgen) and minimizes overhead around the C library call.
+imagor uses [vipsgen](https://github.com/cshum/vipsgen) to call [libvips](https://github.com/libvips/libvips) directly from Go. vipsgen generates type-safe CGo bindings from libvips introspection with native streaming source and target support. That direct binding keeps CGo overhead low and avoids unnecessary buffer copies before decode and transform.
 
 ```mermaid
 flowchart LR
@@ -206,10 +206,10 @@ flowchart LR
 
 The main speed gains come from five parts of the request and processing path:
 
+- `vipsgen` provides direct, type-safe libvips bindings with seekable streaming sources so imagor stays close to the C library.
+- Shared-reader fanout and pooled HTTP connections, response writers, and seek-stream chunk buffers reduce reader churn and allocations across requests.
 - Thumbnail loads use JPEG DCT shrink-on-load and static WebP shrink-on-load so libvips decodes fewer pixels before final resampling.
 - Thumbnail loads request sequential access via `AccessSequential` to skip random-access decompression buffers on streamed inputs.
-- Upstream HTTP connections, response writers, and seek-stream chunk buffers are pooled and reused across requests.
-- Shared-reader fanout lets libvips read from a seekable source without duplicating source buffers when concurrent requests or content sniffing share the same blob.
 - libvips Highway SIMD vectorization is enabled by default (`VIPS_VECTOR=1`), and the official container compiles CGo bindings with `-O3`.
 
 ## Notes
@@ -234,7 +234,7 @@ On `c7i.large` (`x86_64`), imagor 1.10.8 led imgproxy 4.0.27 on all four tested 
 
 ### What makes imagor fast?
 
-imagor combines libvips, generated `vipsgen` bindings, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, pooled HTTP and streaming buffers, and Highway SIMD vectorization enabled by default.
+imagor uses `vipsgen`, a generated Go binding for libvips with native streaming source support, paired with pooled HTTP and streaming buffers, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, and Highway SIMD vectorization enabled by default.
 
 ### How were these benchmarks run?
 
