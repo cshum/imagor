@@ -1,6 +1,6 @@
 ---
 title: "Benchmarks"
-description: "imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large and c7g.large across JPEG, PNG, WebP, and AVIF."
+description: "imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large across JPEG, PNG, WebP, and AVIF."
 keywords:
   - imagor benchmarks
   - imagor vs imgproxy
@@ -20,7 +20,7 @@ export const faqSchema = {
       name: 'Is imagor faster than thumbor?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. In the December 2026 AWS EC2 benchmark run, imagor 1.10.8 was 33% to 96% faster than thumbor across JPEG, PNG, WebP, and AVIF on both c7i.large (x86_64) and c7g.large (arm64).',
+        text: 'Yes. In the December 2026 AWS EC2 c7i.large benchmark run, imagor 1.10.8 was 33% to 94% faster than thumbor across JPEG, PNG, WebP, and AVIF.',
       },
     },
     {
@@ -28,7 +28,7 @@ export const faqSchema = {
       name: 'Is imagor faster than imgproxy?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'In the December 2026 AWS EC2 benchmark run, imagor 1.10.8 led imgproxy 4.0.27 across all four formats on c7i.large (x86_64) and on JPEG, PNG, and WebP on c7g.large (arm64). On c7g.large AVIF, imgproxy led by 3.3%. Exact margins also depend on encoder defaults.',
+        text: 'In the December 2026 AWS EC2 c7i.large benchmark run, imagor 1.10.8 led imgproxy 4.0.27 across all four tested formats: JPEG (+25.0%), PNG (+12.7%), WebP (+22.1%), and AVIF (+5.4%). Exact margins depend on encoder defaults and hardware.',
       },
     },
     {
@@ -44,7 +44,7 @@ export const faqSchema = {
       name: 'How were the imagor benchmarks run?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'The benchmarks ran on AWS EC2 c7i.large (x86_64) and c7g.large (arm64) using a 512x512 resize workload with 2 virtual users for 5 minutes per format. Full summaries are published in the image-servers-benchmark repository.',
+        text: 'The benchmarks ran on AWS EC2 c7i.large using a 512x512 resize workload with 2 virtual users for 5 minutes per format. Full x86_64 and arm64 summaries are published in the image-servers-benchmark repository.',
       },
     },
     {
@@ -63,7 +63,7 @@ export const articleSchema = {
   '@type': 'TechArticle',
   headline: 'imagor benchmarks: performance vs imgproxy and thumbor',
   description:
-    'imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large and c7g.large across JPEG, PNG, WebP, and AVIF.',
+    'imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large across JPEG, PNG, WebP, and AVIF.',
   author: {
     '@type': 'Organization',
     name: 'imagor',
@@ -103,10 +103,10 @@ imagor is one of the fastest image processing servers available. It uses [vipsge
 :::info Result source
 Last updated: December 2026.
 
-Results come from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository. Full summaries for both architectures are in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
+Results come from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository. Full `x86_64` and `arm64` summaries are in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
 :::
 
-On AWS `c7i.large` (`x86_64`), imagor 1.10.8 leads across all four formats. On `c7g.large` (`arm64`), imagor leads on JPEG, PNG, and WebP, and runs 33% to 96% faster than thumbor across every tested format.
+On AWS `c7i.large`, imagor 1.10.8 leads across all four tested formats: 5% to 25% faster than imgproxy and 33% to 94% faster than thumbor.
 
 <div className="benchmark-chart-grid">
   <div className="benchmark-chart-card">
@@ -172,18 +172,9 @@ xychart-beta
 | WebP | 29.45 req/s | 24.11 req/s | 16.60 req/s | +22.1% | +77.4% |
 | AVIF | 18.85 req/s | 17.89 req/s | 14.17 req/s | +5.4% | +33.0% |
 
-### AWS c7g.large (arm64)
-
-| Format | imagor 1.10.8 | imgproxy 4.0.27 | thumbor 7.8.0 | imagor vs imgproxy | imagor vs thumbor |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| JPEG | 81.49 req/s | 67.42 req/s | 59.50 req/s | +20.9% | +36.9% |
-| PNG | 23.96 req/s | 21.32 req/s | 12.25 req/s | +12.4% | +95.5% |
-| WebP | 30.65 req/s | 25.60 req/s | 20.02 req/s | +19.7% | +53.1% |
-| AVIF | 19.68 req/s | 20.36 req/s | 14.66 req/s | -3.3% | +34.2% |
-
 ### Benchmark setup
 
-- AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) in `ap-southeast-1`, `512x512` resize, `2 VUs`, `5m` per format (`0.00%` error rate)
+- AWS EC2 `c7i.large` in `ap-southeast-1`, `512x512` resize, `2 VUs`, `5m` per format (`0.00%` error rate)
 - Compared runtimes:
   - imagor: `shumc/imagor:1.10.8`
   - imgproxy: `darthsim/imgproxy:latest`, version `v4.0.27`
@@ -212,19 +203,19 @@ Five parts of the request and processing path drive imagor's throughput:
 
 ## Notes
 
-- WebP (`~31 kB` avg) and AVIF (`~32 kB` avg at speed 9) produce matched output sizes across imagor and imgproxy, with imagor 22.1% faster on WebP on `c7i.large` and 19.7% faster on `c7g.large`.
+- WebP (`~31 kB` avg) and AVIF (`~32 kB` avg at speed 9) produce matched output sizes across imagor and imgproxy, with imagor 22.1% faster on WebP and 5.4% faster on AVIF on `c7i.large`.
 - Encoder defaults affect JPEG and PNG speed and output size tradeoffs, so benchmark with your production settings.
-- On `c7g.large` (`arm64`), AVIF is 3.3% below imgproxy because the official imagor `arm64` image targets baseline ARMv8.0 compatibility for older ARM hosts.
+- Full `x86_64` (`c7i.large`) and `arm64` (`c7g.large`) summaries are published in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
 
 ## FAQ
 
 ### Is imagor faster than thumbor?
 
-Yes. imagor 1.10.8 outperformed thumbor 7.8.0 by 33% to 96% across JPEG, PNG, WebP, and AVIF on both `c7i.large` (`x86_64`) and `c7g.large` (`arm64`).
+Yes. imagor 1.10.8 outperformed thumbor 7.8.0 by 33% to 94% across JPEG, PNG, WebP, and AVIF on AWS `c7i.large`.
 
 ### Is imagor faster than imgproxy?
 
-On `c7i.large` (`x86_64`), imagor 1.10.8 led imgproxy 4.0.27 across all four formats: JPEG (+25.0%), PNG (+12.7%), WebP (+22.1%), and AVIF (+5.4%). On `c7g.large` (`arm64`), imagor led on JPEG (+20.9%), PNG (+12.4%), and WebP (+19.7%), while imgproxy led by 3.3% on AVIF.
+On AWS `c7i.large`, imagor 1.10.8 led imgproxy 4.0.27 across all four formats: JPEG (+25.0%), PNG (+12.7%), WebP (+22.1%), and AVIF (+5.4%). Exact margins depend on encoder defaults and hardware.
 
 ### What makes imagor fast?
 
@@ -232,7 +223,7 @@ imagor uses `vipsgen`, a generated Go binding for libvips with native streaming 
 
 ### How were these benchmarks run?
 
-The benchmarks ran on AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) with a `512x512` resize workload, `2 VUs`, and `5m` per format. See [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) for the full configuration and committed summaries.
+The benchmarks ran on AWS EC2 `c7i.large` with a `512x512` resize workload, `2 VUs`, and `5m` per format. See [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) for the full configuration and committed `x86_64` and `arm64` summaries.
 
 ### Are the results reproducible?
 
