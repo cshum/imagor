@@ -36,7 +36,7 @@ export const faqSchema = {
       name: 'What makes imagor fast?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'imagor combines libvips with Highway SIMD vectorization enabled by default, generated vipsgen Go bindings, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, and pooled HTTP and streaming buffers.',
+        text: 'imagor combines libvips, generated vipsgen Go bindings, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, pooled HTTP and streaming buffers, and Highway SIMD vectorization enabled by default.',
       },
     },
     {
@@ -206,11 +206,11 @@ flowchart LR
 
 The main speed gains come from five parts of the request and processing path:
 
-- libvips Highway SIMD vectorization is enabled by default (`VIPS_VECTOR=1`), and the official container compiles CGo bindings with `-O3`.
 - Thumbnail loads use JPEG DCT shrink-on-load and static WebP shrink-on-load so libvips decodes fewer pixels before final resampling.
 - Thumbnail loads request sequential access via `AccessSequential` to skip random-access decompression buffers on streamed inputs.
 - Upstream HTTP connections, response writers, and seek-stream chunk buffers are pooled and reused across requests.
 - Shared-reader fanout lets libvips read from a seekable source without duplicating source buffers when concurrent requests or content sniffing share the same blob.
+- libvips Highway SIMD vectorization is enabled by default (`VIPS_VECTOR=1`), and the official container compiles CGo bindings with `-O3`.
 
 ## Notes
 
@@ -234,7 +234,7 @@ On `c7i.large` (`x86_64`), imagor 1.10.8 led imgproxy 4.0.27 on all four tested 
 
 ### What makes imagor fast?
 
-imagor combines libvips with Highway SIMD vectorization enabled by default, generated `vipsgen` bindings, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, and pooled HTTP and streaming buffers.
+imagor combines libvips, generated `vipsgen` bindings, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, pooled HTTP and streaming buffers, and Highway SIMD vectorization enabled by default.
 
 ### How were these benchmarks run?
 
