@@ -185,8 +185,8 @@ xychart-beta
 
 - AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) in `ap-southeast-1`, `512x512` resize, `2 VUs`, `5m` per format (`0.00%` error rate)
 - Compared runtimes:
-  - imagor: `shumc/imagor:1.10.8` (`VIPS_AVIF_SPEED=9`)
-  - imgproxy: `darthsim/imgproxy:latest`, version `v4.0.27` (`IMGPROXY_JPEG_PROGRESSIVE=1`, `IMGPROXY_AVIF_SPEED=9`)
+  - imagor: `shumc/imagor:1.10.8`
+  - imgproxy: `darthsim/imgproxy:latest`, version `v4.0.27`
   - thumbor: `thumbor 7.8.0` with `pillow-avif-plugin 1.6.0`
 
 ## Why imagor is fast
@@ -213,7 +213,7 @@ Five parts of the request and processing path drive imagor's throughput:
 ## Notes
 
 - WebP (`~31 kB` avg) and AVIF (`~32 kB` avg at speed 9) produce matched output sizes across imagor and imgproxy, with imagor 22.1% faster on WebP on `c7i.large` and 19.7% faster on `c7g.large`.
-- Encoder defaults affect JPEG (`IMGPROXY_JPEG_PROGRESSIVE=1` vs imagor baseline) and PNG compression filter size tradeoffs, so benchmark with your production settings.
+- Encoder defaults affect JPEG and PNG speed and output size tradeoffs, so benchmark with your production settings.
 - On `c7g.large` (`arm64`), AVIF is 3.3% below imgproxy because the official imagor `arm64` image targets baseline ARMv8.0 compatibility for older ARM hosts.
 
 ## FAQ
