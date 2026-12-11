@@ -2345,19 +2345,27 @@ func TestProcessTruncatedUpstreamError(t *testing.T) {
 	require.NoError(t, v.Startup(context.Background()))
 	upstreamErr := errors.New("upstream error")
 	for _, tc := range []struct {
-		name string
-		path string
+		name      string
+		path      string
+		knownSize bool
 	}{
-		{name: "dancing-banana.gif", path: "fit-in/67x67/dancing-banana.gif"},
-		{name: "demo1.jpg", path: "fit-in/100x100/demo1.jpg"},
+		{name: "dancing-banana.gif", path: "fit-in/67x67/dancing-banana.gif", knownSize: true},
+		{name: "demo1.jpg", path: "fit-in/100x100/demo1.jpg", knownSize: true},
+		{name: "dancing-banana.gif", path: "fit-in/67x67/dancing-banana.gif", knownSize: false},
+		{name: "demo1.jpg", path: "fit-in/100x100/demo1.jpg", knownSize: false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		label := fmt.Sprintf("%s/knownSize=%v", tc.name, tc.knownSize)
+		t.Run(label, func(t *testing.T) {
 			buf := readTestData(t, tc.name)
+			var size int64
+			if tc.knownSize {
+				size = int64(len(buf))
+			}
 			blob := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
 				return &nonSeekableReadCloser{io.MultiReader(
 					bytes.NewReader(buf[:len(buf)/2]),
 					iotest.ErrReader(upstreamErr),
-				)}, int64(len(buf)), nil
+				)}, size, nil
 			})
 			out, err := v.Process(context.Background(), blob, imagorpath.Parse(tc.path), nil)
 			assert.ErrorIs(t, err, upstreamErr)

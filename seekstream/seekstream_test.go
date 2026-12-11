@@ -408,10 +408,30 @@ func TestAsyncReadSeeker_SeekEndPropagatesReadError(t *testing.T) {
 	pos, err := rs.Seek(0, io.SeekEnd)
 	assert.ErrorIs(t, err, boom)
 	assert.Zero(t, pos)
+	assert.ErrorIs(t, rs.Err(), boom)
 
 	buf, err := io.ReadAll(rs)
 	assert.ErrorIs(t, err, boom)
 	assert.Equal(t, "012345", string(buf))
+}
+
+func TestAsyncReadSeeker_ErrOnlyReportsObservedError(t *testing.T) {
+	boom := errors.New("boom")
+	rs := NewAsync(&scriptedReadCloser{steps: []readStep{
+		{data: []byte("0123456789")},
+		{err: boom},
+	}}, 20)
+	defer rs.Close()
+
+	head := make([]byte, 4)
+	_, err := io.ReadFull(rs, head)
+	require.NoError(t, err)
+	assert.Equal(t, "0123", string(head))
+	assert.NoError(t, rs.Err())
+
+	_, err = io.ReadAll(rs)
+	assert.ErrorIs(t, err, boom)
+	assert.ErrorIs(t, rs.Err(), boom)
 }
 
 func TestSeekStream_FailedSeekKeepsPosition(t *testing.T) {

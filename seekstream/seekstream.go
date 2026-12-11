@@ -8,11 +8,12 @@ import (
 // SeekStream allows seeking on non-seekable io.ReadCloser source
 // by buffering read data using memory or temp file.
 type SeekStream struct {
-	source io.ReadCloser
-	buffer Buffer
-	size   int64
-	curr   int64
-	loaded bool
+	source  io.ReadCloser
+	buffer  Buffer
+	size    int64
+	curr    int64
+	loaded  bool
+	readErr error
 }
 
 // New SeekStream proving io.ReadCloser source and buffer interface
@@ -52,6 +53,8 @@ func (s *SeekStream) Read(p []byte) (n int, err error) {
 	}
 	if err == io.EOF {
 		s.loaded = true
+	} else if err != nil && s.readErr == nil {
+		s.readErr = err
 	}
 	s.size += int64(nn)
 	s.curr += int64(nn)
@@ -82,6 +85,9 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 			s.curr += n
 			s.size += n
 			if err != nil {
+				if s.readErr == nil {
+					s.readErr = err
+				}
 				return 0, err
 			}
 			s.loaded = true
@@ -131,4 +137,9 @@ func (s *SeekStream) Len() int {
 // Size returns the length of the underlying buffer
 func (s *SeekStream) Size() int64 {
 	return s.size
+}
+
+// Err returns the first source read error returned by Read or Seek.
+func (s *SeekStream) Err() error {
+	return s.readErr
 }
