@@ -44,7 +44,7 @@ export const faqSchema = {
       name: 'How were the imagor benchmarks run?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'The benchmarks ran on AWS EC2 c7i.large using a 512x512 resize workload with 2 virtual users for 5 minutes per format. Full x86_64 and arm64 summaries are published in the image-servers-benchmark repository.',
+        text: 'The benchmarks ran on AWS EC2 c7i.large using a 512x512 resize workload with 2 virtual users for 5 minutes per format. Full summaries are published in the image-servers-benchmark repository.',
       },
     },
     {
@@ -103,7 +103,7 @@ imagor is one of the fastest image processing servers available. It uses [vipsge
 :::info Result source
 Last updated: December 2026.
 
-Results come from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository. Full `x86_64` and `arm64` summaries are in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
+Results come from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository. Full summaries are in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
 :::
 
 On AWS `c7i.large`, imagor 1.10.8 leads across all four tested formats: 5% to 25% faster than imgproxy and 33% to 94% faster than thumbor.
@@ -163,7 +163,7 @@ xychart-beta
   </div>
 </div>
 
-### AWS c7i.large (x86_64)
+### AWS c7i.large
 
 | Format | imagor 1.10.8 | imgproxy 4.0.27 | thumbor 7.8.0 | imagor vs imgproxy | imagor vs thumbor |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -205,7 +205,7 @@ Five parts of the request and processing path drive imagor's throughput:
 
 - WebP (`~31 kB` avg) and AVIF (`~32 kB` avg at speed 9) produce matched output sizes across imagor and imgproxy, with imagor 22.1% faster on WebP and 5.4% faster on AVIF on `c7i.large`.
 - Encoder defaults affect JPEG and PNG speed and output size tradeoffs, so benchmark with your production settings.
-- Full `x86_64` (`c7i.large`) and `arm64` (`c7g.large`) summaries are published in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
+- Full summaries are published in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
 
 ## FAQ
 
@@ -223,7 +223,7 @@ imagor uses `vipsgen`, a generated Go binding for libvips with native streaming 
 
 ### How were these benchmarks run?
 
-The benchmarks ran on AWS EC2 `c7i.large` with a `512x512` resize workload, `2 VUs`, and `5m` per format. See [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) for the full configuration and committed `x86_64` and `arm64` summaries.
+The benchmarks ran on AWS EC2 `c7i.large` with a `512x512` resize workload, `2 VUs`, and `5m` per format. See [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) for the full configuration and committed summaries.
 
 ### Are the results reproducible?
 
