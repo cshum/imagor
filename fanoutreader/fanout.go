@@ -26,6 +26,7 @@ type reader struct {
 	fanout       *Fanout
 	channel      chan []byte
 	closeChannel chan struct{}
+	closeOnce    sync.Once
 	buf          []byte
 	current      int
 	readerClosed atomic.Bool
@@ -191,10 +192,14 @@ func (r *reader) Read(p []byte) (n int, err error) {
 			return 0, io.EOF
 		}
 		if len(r.buf) == 0 {
-			var ok bool
-			r.buf, ok = <-r.channel
-			if !ok {
-				return 0, io.ErrClosedPipe
+			select {
+			case buf, ok := <-r.channel:
+				if !ok {
+					return n, io.ErrClosedPipe
+				}
+				r.buf = buf
+			case <-r.closeChannel:
+				return n, io.ErrClosedPipe
 			}
 		}
 		nn := copy(p[n:], r.buf)
@@ -216,20 +221,10 @@ func (r *reader) close(closeReader bool) (e error) {
 	r.fanout.lock.RLock()
 	e = r.fanout.err
 	r.fanout.lock.RUnlock()
-	r.readerClosed.Store(closeReader)
-
-	// Clear reader buffer to free memory immediately
 	if closeReader {
-		r.buf = nil
+		r.readerClosed.Store(true)
 	}
-
-	// Close channel if it's not closed yet
-	select {
-	case <-r.closeChannel:
-	default:
-		close(r.closeChannel)
-	}
-
+	r.closeOnce.Do(func() { close(r.closeChannel) })
 	return
 }
 
