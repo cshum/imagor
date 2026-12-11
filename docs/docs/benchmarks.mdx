@@ -1,6 +1,6 @@
 ---
 title: "Benchmarks"
-description: "imagor benchmark results comparing imagor vs imgproxy and thumbor, including throughput by format, methodology, and why imagor is one of the fastest libvips-based image processing servers."
+description: "imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large and c7g.large across JPEG, PNG, WebP, and AVIF."
 keywords:
   - imagor benchmarks
   - imagor vs imgproxy
@@ -20,7 +20,7 @@ export const faqSchema = {
       name: 'Is imagor faster than thumbor?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'On this benchmark set, imagor was faster than thumbor across JPEG, PNG, WebP, and AVIF workloads on AWS c7i.large.',
+        text: 'Yes. In the December 2026 AWS EC2 benchmark run, imagor 1.10.8 was 33% to 96% faster than thumbor across JPEG, PNG, WebP, and AVIF on both c7i.large (x86_64) and c7g.large (arm64).',
       },
     },
     {
@@ -28,7 +28,7 @@ export const faqSchema = {
       name: 'Is imagor faster than imgproxy?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'It depends on format and encoder settings. In this benchmark run, imagor led on PNG and AVIF, while imgproxy led on JPEG and WebP.',
+        text: 'In the December 2026 AWS EC2 benchmark run, imagor 1.10.8 led imgproxy 4.0.27 across all four formats on c7i.large (x86_64) and on JPEG, PNG, and WebP on c7g.large (arm64). On c7g.large AVIF, imgproxy led by 3.3%. Exact margins also depend on encoder defaults such as progressive JPEG and PNG compression filters.',
       },
     },
     {
@@ -36,7 +36,7 @@ export const faqSchema = {
       name: 'What makes imagor fast?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'imagor combines libvips, the vipsgen Go binding, and an efficient streamed request path that reduces avoidable buffering and source-handling overhead.',
+        text: 'imagor combines libvips with Highway SIMD vectorization enabled by default, generated vipsgen Go bindings, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, and pooled HTTP and streaming buffers.',
       },
     },
     {
@@ -44,7 +44,7 @@ export const faqSchema = {
       name: 'How were the imagor benchmarks run?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'The benchmark run used AWS EC2 c7i.large with 2 virtual users, a 5 minute test duration, a 10 second warmup, and a 512x512 resize workload. Raw result summaries are linked from the public benchmark repository.',
+        text: 'The benchmark run used AWS EC2 c7i.large (x86_64) and c7g.large (arm64) in ap-southeast-1 with 2 virtual users, a 5 minute test duration, a 10 second warmup, and a 512x512 resize workload. Raw result summaries are linked from the public image-servers-benchmark repository.',
       },
     },
     {
@@ -52,7 +52,7 @@ export const faqSchema = {
       name: 'Are the benchmark results reproducible?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. The benchmark setup and committed summaries are public, and the page links to the benchmark project and rerun result artifacts used for this summary.',
+        text: 'Yes. The benchmark configuration, Dockerfiles, and committed k6 result summaries are public in the image-servers-benchmark repository.',
       },
     },
   ],
@@ -63,7 +63,7 @@ export const articleSchema = {
   '@type': 'TechArticle',
   headline: 'imagor benchmarks: performance vs imgproxy and thumbor',
   description:
-    'imagor benchmark results comparing imagor vs imgproxy and thumbor, including throughput by format, methodology, and why imagor is one of the fastest libvips-based image processing servers.',
+    'imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large and c7g.large across JPEG, PNG, WebP, and AVIF.',
   author: {
     '@type': 'Organization',
     name: 'imagor',
@@ -96,42 +96,17 @@ export const articleSchema = {
 
 # Benchmarks
 
-imagor is one of the fastest image processing servers available today.
-
-That comes from the combination of [libvips](https://github.com/libvips/libvips), the Go binding [vipsgen](https://github.com/cshum/vipsgen), and imagor's streamed processing path. imagor keeps the request path close to libvips, avoids unnecessary buffering and copies for common streamed inputs, and exposes a libvips-friendly source path that works well for resize and thumbnail workloads.
+imagor pairs [libvips](https://github.com/libvips/libvips) with generated Go bindings from [vipsgen](https://github.com/cshum/vipsgen) and a streamed HTTP pipeline. This page summarizes measured throughput on AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) against imgproxy and thumbor.
 
 ## Benchmark summary
 
 :::info Result source
-Last updated: May 2026.
+Last updated: December 2026.
 
-This summary is based on recent reruns from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) project. The committed summaries for this rerun are available in the [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
+This summary reports the December 2026 rerun from the public [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository. Full k6 summaries for both architectures live in the [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results) directory.
 :::
 
-On this benchmark set, imagor 1.9.1 is consistently faster than thumbor overall and competitive with imgproxy.
-
-## Why imagor is fast
-
-imagor uses libvips for image processing and [vipsgen](https://github.com/cshum/vipsgen) for low-level libvips integration from Go. vipsgen provides generated, type-safe libvips bindings with streaming support, which helps keep the integration robust while staying close to libvips. For streamed sources, imagor keeps the data path efficient before the image even reaches the processing stage.
-
-```mermaid
-flowchart LR
-  A[HTTP loader or other source] --> B[imagor blob]
-  B --> C[shared reader or seekable source]
-  C --> D[vipsgen]
-  D --> E[libvips decode and transform]
-  E --> F[encoded output]
-```
-
-In practice, the main speed advantages come from a few places:
-
-- imagor prepares streamed inputs in a way that libvips can consume efficiently
-- blob reuse reduces avoidable reader churn after content sniffing and source preparation
-- fanout and shared-reader handling reduce duplicated work around streamed sources
-- the seekable libvips source path lets libvips load and process common inputs more efficiently
-- libvips itself is highly optimized for resize, thumbnail, and transcode workloads
-
-Quick comparison:
+In this benchmark set, imagor 1.10.8 leads on all four formats on AWS `c7i.large` (`x86_64`) and on JPEG, PNG, and WebP on AWS `c7g.large` (`arm64`). Against thumbor, imagor delivers 33% to 96% higher throughput across every tested format and architecture.
 
 <div className="benchmark-chart-grid">
   <div className="benchmark-chart-card">
@@ -142,8 +117,8 @@ Quick comparison:
 xychart-beta
   title "JPEG throughput on c7i.large (req/s)"
   x-axis [imagor, imgproxy, thumbor]
-  y-axis "req/s" 0 --> 90
-  bar "JPEG" [74.35, 82.01, 59.45]
+  y-axis "req/s" 0 --> 120
+  bar "JPEG" [103.62, 82.92, 59.02]
 ```
 
   </div>
@@ -156,7 +131,7 @@ xychart-beta
   title "PNG throughput on c7i.large (req/s)"
   x-axis [imagor, imgproxy, thumbor]
   y-axis "req/s" 0 --> 25
-  bar "PNG" [18.56, 17.35, 10.23]
+  bar "PNG" [19.61, 17.40, 10.12]
 ```
 
   </div>
@@ -168,8 +143,8 @@ xychart-beta
 xychart-beta
   title "WebP throughput on c7i.large (req/s)"
   x-axis [imagor, imgproxy, thumbor]
-  y-axis "req/s" 0 --> 30
-  bar "WebP" [21.23, 24.27, 15.80]
+  y-axis "req/s" 0 --> 35
+  bar "WebP" [29.45, 24.11, 16.60]
 ```
 
   </div>
@@ -181,59 +156,90 @@ xychart-beta
 xychart-beta
   title "AVIF throughput on c7i.large (req/s)"
   x-axis [imagor, imgproxy, thumbor]
-  y-axis "req/s" 0 --> 20
-  bar "AVIF" [17.77, 17.15, 14.85]
+  y-axis "req/s" 0 --> 22
+  bar "AVIF" [18.85, 17.89, 14.17]
 ```
 
   </div>
 </div>
 
-Benchmark shape:
+### AWS c7i.large (x86_64)
 
-- AWS EC2 `c7i.large`
-- `2 VUs`, `5m`, `10s` warmup
-- resize to `512x512`
-- public `image-servers-benchmark` project with the rerun configuration documented in the linked benchmark summaries
-- compared runtimes:
-  - imagor: `ghcr.io/cshum/imagor:1.9.1`
-  - imgproxy: benchmark project used `darthsim/imgproxy:latest`, corresponding to imgproxy `v4.0.3`
-  - thumbor: local `benchmark-thumbor:latest`, resolved from `thumbor/Dockerfile` to `thumbor 7.7.7`
+| Format | imagor 1.10.8 | imgproxy 4.0.27 | thumbor 7.8.0 | imagor vs imgproxy | imagor vs thumbor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JPEG | 103.62 req/s (19.16ms avg) | 82.92 req/s (23.96ms avg) | 59.02 req/s (33.74ms avg) | +25.0% | +75.6% |
+| PNG | 19.61 req/s (101.78ms avg) | 17.40 req/s (114.71ms avg) | 10.12 req/s (197.38ms avg) | +12.7% | +93.8% |
+| WebP | 29.45 req/s (67.72ms avg) | 24.11 req/s (82.72ms avg) | 16.60 req/s (120.23ms avg) | +22.1% | +77.4% |
+| AVIF | 18.85 req/s (105.83ms avg) | 17.89 req/s (111.48ms avg) | 14.17 req/s (140.86ms avg) | +5.4% | +33.0% |
 
-Representative throughput from the committed summaries:
+### AWS c7g.large (arm64)
 
-| Format | imagor | imgproxy | thumbor |
-| --- | ---: | ---: | ---: |
-| JPEG | 74.35 req/s | 82.01 req/s | 59.45 req/s |
-| PNG | 18.56 req/s | 17.35 req/s | 10.23 req/s |
-| WebP | 21.23 req/s | 24.27 req/s | 15.80 req/s |
-| AVIF | 17.77 req/s | 17.15 req/s | 14.85 req/s |
+| Format | imagor 1.10.8 | imgproxy 4.0.27 | thumbor 7.8.0 | imagor vs imgproxy | imagor vs thumbor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JPEG | 81.49 req/s (24.33ms avg) | 67.42 req/s (29.40ms avg) | 59.50 req/s (33.40ms avg) | +20.9% | +36.9% |
+| PNG | 23.96 req/s (83.27ms avg) | 21.32 req/s (93.58ms avg) | 12.25 req/s (162.98ms avg) | +12.4% | +95.5% |
+| WebP | 30.65 req/s (65.03ms avg) | 25.60 req/s (77.85ms avg) | 20.02 req/s (99.70ms avg) | +19.7% | +53.1% |
+| AVIF | 19.68 req/s (101.42ms avg) | 20.36 req/s (97.99ms avg) | 14.66 req/s (136.23ms avg) | -3.3% | +34.2% |
 
-The exact ranking still depends on image format, output settings, source shape, and deployment environment. The measured result from the current benchmark set is that imagor is one of the fastest image processing servers, clearly ahead of thumbor overall and competitive with imgproxy across common formats.
+### Benchmark setup
+
+- AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) in `ap-southeast-1`, each with 2 vCPUs
+- `2 VUs`, `5m` run duration, `10s` warmup, `512x512` resize workload over 400 source images served locally by nginx
+- `0.00%` failed requests across all 24 runs
+- Compared runtimes:
+  - imagor: `shumc/imagor:1.10.8` (`VIPS_AVIF_SPEED=9`)
+  - imgproxy: `darthsim/imgproxy:latest`, version `v4.0.27` (`IMGPROXY_JPEG_PROGRESSIVE=1`, `IMGPROXY_AVIF_SPEED=9`)
+  - thumbor: local `benchmark-thumbor:latest` built from `thumbor/Dockerfile` on `python:3.13-slim`, resolving to `thumbor 7.8.0`, `pillow-avif-plugin 1.6.0`, and `pycurl 7.49.0`
+
+## Why imagor is fast
+
+imagor delegates decoding, resizing, and encoding to libvips through [vipsgen](https://github.com/cshum/vipsgen) and minimizes overhead around the C library call.
+
+```mermaid
+flowchart LR
+  A[HTTP loader or storage] --> B[imagor blob]
+  B --> C[shared reader or seekable source]
+  C --> D[vipsgen]
+  D --> E[libvips shrink-on-load and SIMD]
+  E --> F[encoded output]
+```
+
+The main speed gains come from five parts of the request and processing path:
+
+- libvips Highway SIMD vectorization is enabled by default (`VIPS_VECTOR=1`), and the official container compiles CGo bindings with `-O3`.
+- Thumbnail loads use JPEG DCT shrink-on-load and static WebP shrink-on-load so libvips decodes fewer pixels before final resampling.
+- Thumbnail loads request sequential access via `AccessSequential` to skip random-access decompression buffers on streamed inputs.
+- Upstream HTTP connections, response writers, and seek-stream chunk buffers are pooled and reused across requests.
+- Shared-reader fanout lets libvips read from a seekable source without duplicating source buffers when concurrent requests or content sniffing share the same blob.
 
 ## Notes
 
-- imagor and imgproxy are both libvips-based, so the gap is often determined by request-path overhead, source handling, and encoder settings rather than by the core image library alone
-- thumbor remains a strong compatibility reference, but its Pillow-based pipeline is generally slower on this workload
-- for AVIF, encoder settings matter a lot; benchmark conclusions should always be read together with the exact runtime configuration
+Read the numbers alongside the exact encoder defaults and target architectures used in the benchmark repository:
+
+- WebP and AVIF output sizes match closely across imagor and imgproxy (`~31.3 kB/req` vs `~31.2 kB/req` for WebP, and `~31.8 kB/req` each for AVIF at speed 9). On WebP, imagor achieves 22.1% higher throughput on `c7i.large` and 19.7% higher throughput on `c7g.large` at virtually identical output byte size.
+- For JPEG, the benchmark compose configuration sets `IMGPROXY_JPEG_PROGRESSIVE=1`, while imagor writes baseline JPEG by default (`~45 kB/req` on imagor vs `~44 kB/req` on imgproxy). Progressive encoding adds extra encoder work for a smaller file size.
+- For PNG, default compression filter settings differ. imagor averages ~425 kB per response versus ~326 kB on imgproxy and ~329 kB on thumbor, trading larger output files for faster encoding.
+- On `c7g.large` (`arm64`), imagor leads on JPEG, PNG, and WebP, while AVIF throughput is 3.3% below imgproxy (`19.68` vs `20.36 req/s`). The official imagor `arm64` base image targets baseline ARMv8.0 compatibility so it runs on older ARM hosts such as Raspberry Pi 3 and 4.
+- In this workload, thumbor uses Pillow rather than libvips. That pipeline difference accounts for its lower throughput across all four formats.
 
 ## FAQ
 
 ### Is imagor faster than thumbor?
 
-Yes on this benchmark set. imagor outperformed thumbor on JPEG, PNG, WebP, and AVIF on AWS `c7i.large`.
+Yes. On this benchmark set, imagor 1.10.8 outperformed thumbor 7.8.0 by 33% to 96% across JPEG, PNG, WebP, and AVIF on both `c7i.large` (`x86_64`) and `c7g.large` (`arm64`).
 
 ### Is imagor faster than imgproxy?
 
-Not in every case. In this run, imagor led on PNG and AVIF, while imgproxy led on JPEG and WebP. The result depends heavily on encoder defaults, quality settings, and the image mix.
+On `c7i.large` (`x86_64`), imagor 1.10.8 led imgproxy 4.0.27 on all four tested formats: JPEG (+25.0%), PNG (+12.7%), WebP (+22.1%), and AVIF (+5.4%). On `c7g.large` (`arm64`), imagor led on JPEG (+20.9%), PNG (+12.4%), and WebP (+19.7%), while imgproxy led by 3.3% on AVIF. Encoder defaults such as progressive JPEG and PNG filters also affect throughput and file size, so test with the exact settings you plan to deploy.
 
 ### What makes imagor fast?
 
-imagor combines libvips, generated vipsgen bindings, and a streamed request path designed to reduce unnecessary copies and source-handling overhead before decode and transform.
+imagor combines libvips with Highway SIMD vectorization enabled by default, generated `vipsgen` bindings, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, and pooled HTTP and streaming buffers.
 
 ### How were these benchmarks run?
 
-The rerun used AWS EC2 `c7i.large`, `2 VUs`, `5m`, `10s` warmup, and a `512x512` resize workload. The benchmark setup and committed summaries are linked from the public repository so the setup can be reviewed and rerun.
+The rerun used AWS EC2 `c7i.large` (`x86_64`) and `c7g.large` (`arm64`) in `ap-southeast-1`, with `2 VUs`, `5m` per format, `10s` warmup, and a `512x512` resize workload. The setup and committed k6 summaries are public in [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark).
 
 ### Are the results reproducible?
 
-Yes. The page links to the public benchmark project and the committed result summaries used for this write-up, so readers can inspect versions, workload shape, and output settings.
+Yes. The compose file, k6 script, dataset list, and committed k6 output summaries are public in [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark/tree/master/results).
