@@ -88,8 +88,16 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		dest = s.size + offset
 	}
 	if !s.loaded && dest > s.size {
+		if s.curr != s.size {
+			n, err := s.buffer.Seek(s.size, io.SeekStart)
+			if err != nil {
+				return n, err
+			}
+			s.curr = n
+		}
 		nn, err := io.CopyN(s.buffer, s.source, dest-s.size)
 		s.size += nn
+		s.curr += nn
 		if err == io.EOF {
 			s.loaded = true
 		} else if err != nil {
