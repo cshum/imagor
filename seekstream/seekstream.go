@@ -1,6 +1,7 @@
 package seekstream
 
 import (
+	"errors"
 	"io"
 )
 
@@ -72,20 +73,22 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		if !s.loaded {
 			if s.curr != s.size {
 				n, err := s.buffer.Seek(s.size, io.SeekStart)
-				s.curr = n
 				if err != nil {
 					return n, err
 				}
+				s.curr = n
 			}
 			n, err := io.Copy(s.buffer, s.source)
+			s.curr += n
+			s.size += n
 			if err != nil {
 				return 0, err
 			}
-			s.curr += n
-			s.size += n
 			s.loaded = true
 		}
 		dest = s.size + offset
+	default:
+		return 0, errors.New("invalid argument")
 	}
 	if !s.loaded && dest > s.size {
 		nn, err := io.CopyN(s.buffer, s.source, dest-s.size)
@@ -97,8 +100,11 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		}
 	}
 	n, err := s.buffer.Seek(dest, io.SeekStart)
+	if err != nil {
+		return n, err
+	}
 	s.curr = n
-	return n, err
+	return n, nil
 }
 
 // Close implements the io.Closer interface.

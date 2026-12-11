@@ -202,6 +202,9 @@ func (s *AsyncReadSeeker) Seek(offset int64, whence int) (int64, error) {
 		if s.closed {
 			return 0, io.ErrClosedPipe
 		}
+		if s.readErr != nil {
+			return 0, s.readErr
+		}
 		dest = s.bytesRead + offset
 	default:
 		return 0, errors.New("invalid argument")
@@ -257,4 +260,11 @@ func (s *AsyncReadSeeker) Size() int64 {
 		return s.expected
 	}
 	return s.bytesRead
+}
+
+// Err returns the read error encountered while filling from source, if any.
+func (s *AsyncReadSeeker) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readErr
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/gif"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/cshum/imagor"
@@ -2335,6 +2337,32 @@ func TestNewThumbnailJpegShrinkKeepsUltraHDR(t *testing.T) {
 		gainmap.Close()
 		img.Close()
 		contextDone(ctx)
+	}
+}
+
+func TestProcessTruncatedUpstreamError(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	upstreamErr := errors.New("upstream error")
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "dancing-banana.gif", path: "fit-in/67x67/dancing-banana.gif"},
+		{name: "demo1.jpg", path: "fit-in/100x100/demo1.jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := readTestData(t, tc.name)
+			blob := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+				return &nonSeekableReadCloser{io.MultiReader(
+					bytes.NewReader(buf[:len(buf)/2]),
+					iotest.ErrReader(upstreamErr),
+				)}, int64(len(buf)), nil
+			})
+			out, err := v.Process(context.Background(), blob, imagorpath.Parse(tc.path), nil)
+			assert.ErrorIs(t, err, upstreamErr)
+			assert.Nil(t, out)
+		})
 	}
 }
 

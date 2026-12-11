@@ -241,6 +241,9 @@ func (v *Processor) newSourceFromBlob(ctx context.Context, blob *imagor.Blob) (*
 	}
 	src := vips.NewSource(reader)
 	trackSourceRead(ctx, src)
+	if errSrc, ok := reader.(sourceError); ok {
+		trackSourceRead(ctx, errSrc)
+	}
 	contextDefer(ctx, src.Close)
 	return src, nil
 }
