@@ -86,7 +86,7 @@ func doSeekStreamTests(t *testing.T, buffer Buffer) {
 		{seek: io.SeekStart, off: 0, n: 20, size: 10, want: "0123456789"},
 		{seek: io.SeekStart, off: 1, n: 1, len: 8, size: 10, want: "1"},
 		{seek: io.SeekCurrent, off: 1, wantpos: 3, n: 2, len: 5, size: 10, want: "34"},
-		{seek: io.SeekStart, off: -1, len: 10, size: 10, seekerr: "invalid argument"},
+		{seek: io.SeekStart, off: -1, len: 5, size: 10, seekerr: "invalid argument"},
 		{seek: io.SeekStart, off: 1 << 33, wantpos: 1 << 33, size: 10, readerr: io.EOF},
 		{seek: io.SeekCurrent, off: 1, wantpos: 1<<33 + 1, size: 10, readerr: io.EOF},
 		{seek: io.SeekStart, n: 5, len: 5, size: 10, want: "01234"},
@@ -416,4 +416,142 @@ func TestAsyncReadSeeker_RepeatedCycles(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestAsyncReadSeeker_SeekEndPropagatesReadError(t *testing.T) {
+	boom := errors.New("boom")
+	rs := NewAsync(&scriptedReadCloser{steps: []readStep{
+		{data: []byte("0123")},
+		{data: []byte("45"), err: boom},
+	}}, 10)
+	defer rs.Close()
+
+	pos, err := rs.Seek(0, io.SeekEnd)
+	assert.ErrorIs(t, err, boom)
+	assert.Zero(t, pos)
+	assert.ErrorIs(t, rs.Err(), boom)
+
+	buf, err := io.ReadAll(rs)
+	assert.ErrorIs(t, err, boom)
+	assert.Equal(t, "012345", string(buf))
+}
+
+func TestAsyncReadSeeker_ErrOnlyReportsObservedError(t *testing.T) {
+	boom := errors.New("boom")
+	rs := NewAsync(&scriptedReadCloser{steps: []readStep{
+		{data: []byte("0123456789")},
+		{err: boom},
+	}}, 20)
+	defer rs.Close()
+
+	head := make([]byte, 4)
+	_, err := io.ReadFull(rs, head)
+	require.NoError(t, err)
+	assert.Equal(t, "0123", string(head))
+	assert.NoError(t, rs.Err())
+
+	_, err = io.ReadAll(rs)
+	assert.ErrorIs(t, err, boom)
+	assert.ErrorIs(t, rs.Err(), boom)
+}
+
+func TestSeekStream_FailedSeekKeepsPosition(t *testing.T) {
+	file, err := NewTempFileBuffer("", "imagor-")
+	require.NoError(t, err)
+	for name, buffer := range map[string]Buffer{"memory": NewMemoryBuffer(10), "file": file} {
+		t.Run(name, func(t *testing.T) {
+			rs := New(io.NopCloser(strings.NewReader("0123456789")), buffer)
+			defer rs.Close()
+			_, err := io.ReadFull(rs, make([]byte, 4))
+			require.NoError(t, err)
+
+			_, err = rs.Seek(-1, io.SeekStart)
+			assert.Error(t, err)
+			_, err = rs.Seek(1, 99)
+			assert.Error(t, err)
+
+			pos, err := rs.Seek(0, io.SeekCurrent)
+			require.NoError(t, err)
+			assert.Equal(t, int64(4), pos)
+
+			_, err = rs.Seek(-11, io.SeekEnd)
+			assert.Error(t, err)
+			pos, err = rs.Seek(0, io.SeekCurrent)
+			require.NoError(t, err)
+			assert.Equal(t, int64(10), pos)
+		})
+	}
+}
+
+func TestSeekStream_SeekEndReadErrorKeepsBuffered(t *testing.T) {
+	boom := errors.New("boom")
+	rs := New(&scriptedReadCloser{steps: []readStep{
+		{data: []byte("012")},
+		{data: []byte("345")},
+		{err: boom},
+	}}, NewMemoryBuffer(10))
+	defer rs.Close()
+	_, err := rs.Read(make([]byte, 3))
+	require.NoError(t, err)
+
+	_, err = rs.Seek(0, io.SeekEnd)
+	assert.ErrorIs(t, err, boom)
+	assert.Equal(t, int64(6), rs.Size())
+
+	_, err = rs.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	buf := make([]byte, 6)
+	_, err = io.ReadFull(rs, buf)
+	require.NoError(t, err)
+	assert.Equal(t, "012345", string(buf))
+}
+
+func TestMemoryBuffer_SeekInvalidWhence(t *testing.T) {
+	r := NewMemoryBuffer(10)
+	_, err := r.Seek(3, io.SeekStart)
+	require.NoError(t, err)
+	_, err = r.Seek(1, 99)
+	assert.Error(t, err)
+	pos, err := r.Seek(0, io.SeekCurrent)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), pos)
+}
+
+func TestMemoryBuffer_Write(t *testing.T) {
+	t.Run("overflow", func(t *testing.T) {
+		r := NewMemoryBuffer(4)
+		n, err := r.Write([]byte("012345"))
+		assert.Equal(t, 4, n)
+		assert.ErrorIs(t, err, io.ErrShortWrite)
+		n, err = r.Write([]byte("6"))
+		assert.Zero(t, n)
+		assert.ErrorIs(t, err, io.ErrShortWrite)
+	})
+	t.Run("past capacity", func(t *testing.T) {
+		r := NewMemoryBuffer(4)
+		_, err := r.Seek(5, io.SeekStart)
+		require.NoError(t, err)
+		require.NotPanics(t, func() {
+			n, err := r.Write([]byte("0"))
+			assert.Zero(t, n)
+			assert.ErrorIs(t, err, io.ErrShortWrite)
+		})
+	})
+	t.Run("overwrite keeps size", func(t *testing.T) {
+		r := NewMemoryBuffer(10)
+		_, err := r.Write([]byte("01234567"))
+		require.NoError(t, err)
+		_, err = r.Seek(2, io.SeekStart)
+		require.NoError(t, err)
+		_, err = r.Write([]byte("xyz"))
+		require.NoError(t, err)
+		size, err := r.Seek(0, io.SeekEnd)
+		require.NoError(t, err)
+		assert.Equal(t, int64(8), size)
+		_, err = r.Seek(0, io.SeekStart)
+		require.NoError(t, err)
+		buf, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, "01xyz567", string(buf))
+	})
 }

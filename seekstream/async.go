@@ -27,15 +27,16 @@ type AsyncReadSeeker struct {
 	expected int64
 	pos      int64
 
-	mu         sync.Mutex
-	cond       *sync.Cond
-	chunkStart []int64
-	chunks     [][]byte
-	bytesRead  int64
-	finished   bool
-	closed     bool
-	sourceDone bool
-	readErr    error
+	mu          sync.Mutex
+	cond        *sync.Cond
+	chunkStart  []int64
+	chunks      [][]byte
+	bytesRead   int64
+	finished    bool
+	closed      bool
+	sourceDone  bool
+	readErr     error
+	reportedErr error
 }
 
 // NewAsync creates an async chunk-buffered read seeker over source.
@@ -161,6 +162,9 @@ func (s *AsyncReadSeeker) Read(p []byte) (int, error) {
 				if total > 0 {
 					return total, nil
 				}
+				if s.reportedErr == nil {
+					s.reportedErr = s.readErr
+				}
 				return 0, s.readErr
 			}
 			if s.finished {
@@ -201,6 +205,12 @@ func (s *AsyncReadSeeker) Seek(offset int64, whence int) (int64, error) {
 		}
 		if s.closed {
 			return 0, io.ErrClosedPipe
+		}
+		if s.readErr != nil {
+			if s.reportedErr == nil {
+				s.reportedErr = s.readErr
+			}
+			return 0, s.readErr
 		}
 		dest = s.bytesRead + offset
 	default:
@@ -257,4 +267,11 @@ func (s *AsyncReadSeeker) Size() int64 {
 		return s.expected
 	}
 	return s.bytesRead
+}
+
+// Err returns the first read error already returned to a caller by Read or Seek.
+func (s *AsyncReadSeeker) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reportedErr
 }

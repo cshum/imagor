@@ -3,6 +3,7 @@ package imagor
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -235,24 +236,38 @@ type hybridReadSeeker struct {
 	reader        io.ReadCloser
 	seeker        io.ReadSeekCloser
 	newReadSeeker func() (io.ReadSeekCloser, int64, error)
+	pos           int64 // bytes read before seeker is opened
 }
 
 // Read implements the io.Reader interface.
 func (h *hybridReadSeeker) Read(p []byte) (n int, err error) {
-	return h.reader.Read(p)
+	n, err = h.reader.Read(p)
+	h.pos += int64(n)
+	return
 }
 
 // Seek implements the io.Seeker interface.
-func (h *hybridReadSeeker) Seek(offset int64, whence int) (_ int64, err error) {
+func (h *hybridReadSeeker) Seek(offset int64, whence int) (int64, error) {
 	if h.seeker != nil {
 		return h.seeker.Seek(offset, whence)
 	}
-	if h.seeker, _, err = h.newReadSeeker(); err != nil {
-		return
+	seeker, _, err := h.newReadSeeker()
+	if err != nil {
+		return 0, err
+	}
+	if whence == io.SeekCurrent {
+		offset += h.pos
+		whence = io.SeekStart
+	}
+	n, err := seeker.Seek(offset, whence)
+	if err != nil {
+		_ = seeker.Close()
+		return 0, err
 	}
 	_ = h.reader.Close()
-	h.reader = h.seeker
-	return h.seeker.Seek(offset, whence)
+	h.reader = seeker
+	h.seeker = seeker
+	return n, nil
 }
 
 // Close implements the io.Closer interface.
@@ -387,7 +402,17 @@ func (b *Blob) doInit() {
 		newReader := b.newReader
 		b.newReadSeeker = func() (io.ReadSeekCloser, int64, error) {
 			r, size, err := newReader()
-			return r.(io.ReadSeekCloser), size, err
+			if err != nil {
+				return nil, size, err
+			}
+			rs, ok := r.(io.ReadSeekCloser)
+			if !ok {
+				if r != nil {
+					_ = r.Close()
+				}
+				return nil, size, errors.New("blob reader is not seekable")
+			}
+			return rs, size, nil
 		}
 	}
 	if b.fanout && size > 0 && size < maxMemorySize && err == nil {
@@ -671,17 +696,12 @@ func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	if size > 0 && size < maxMemorySize {
 		return seekstream.NewAsync(reader, size), size, nil
 	}
-	var buffer seekstream.Buffer
-	if size <= 0 || size >= maxMemorySize {
-		// otherwise temp file buffer
-		buffer, err = seekstream.NewTempFileBuffer("", "imagor-")
-		if err != nil {
-			return nil, size, err
-		}
-	} else {
-		buffer = seekstream.NewMemoryBuffer(size)
+	buffer, err := seekstream.NewTempFileBuffer("", "imagor-")
+	if err != nil {
+		_ = reader.Close()
+		return nil, size, err
 	}
-	return seekstream.New(reader, buffer), size, err
+	return seekstream.New(reader, buffer), size, nil
 }
 
 // maxGrowHint caps what a read pre-allocates from a declared size.

@@ -756,3 +756,138 @@ func TestBlobNewReadSeeker_ReusesInitialSeekableReader(t *testing.T) {
 	assert.Equal(t, data[5:], buf)
 	require.NoError(t, rs.Close())
 }
+
+func TestBlobNewReadSeeker_CloseWhileFilling(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789"), 200000)
+	for i := 0; i < 50; i++ {
+		b := NewBlob(func() (io.ReadCloser, int64, error) {
+			return nopReadCloser{Reader: bytes.NewReader(payload)}, int64(len(payload)), nil
+		})
+		rs, _, err := b.NewReadSeeker()
+		require.NoError(t, err)
+		require.IsType(t, &seekstream.AsyncReadSeeker{}, rs)
+		_, err = io.ReadFull(rs, make([]byte, 100))
+		require.NoError(t, err)
+		require.NoError(t, rs.Close())
+	}
+}
+
+func TestHybridReadSeeker_SeekCurrent(t *testing.T) {
+	data, err := os.ReadFile("testdata/demo1.jpg")
+	require.NoError(t, err)
+	for _, offset := range []int64{0, 5, -5} {
+		t.Run(fmt.Sprint(offset), func(t *testing.T) {
+			rs, _, err := NewBlobFromFile("testdata/demo1.jpg").NewReadSeeker()
+			require.NoError(t, err)
+			defer rs.Close()
+			require.IsType(t, &hybridReadSeeker{}, rs)
+			_, err = io.ReadFull(rs, make([]byte, 10))
+			require.NoError(t, err)
+
+			pos, err := rs.Seek(offset, io.SeekCurrent)
+			require.NoError(t, err)
+			require.Equal(t, 10+offset, pos)
+			rest, err := io.ReadAll(rs)
+			require.NoError(t, err)
+			assert.Equal(t, data[pos:], rest)
+		})
+	}
+}
+
+func TestHybridReadSeeker_FailedSeekKeepsReading(t *testing.T) {
+	data, err := os.ReadFile("testdata/demo1.jpg")
+	require.NoError(t, err)
+
+	t.Run("reopen error", func(t *testing.T) {
+		path := t.TempDir() + "/demo1.jpg"
+		require.NoError(t, os.WriteFile(path, data, 0600))
+		rs, _, err := NewBlobFromFile(path).NewReadSeeker()
+		require.NoError(t, err)
+		defer rs.Close()
+		_, err = io.ReadFull(rs, make([]byte, 10))
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(path))
+
+		for range 2 {
+			_, err = rs.Seek(0, io.SeekStart)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		}
+		rest, err := io.ReadAll(rs)
+		require.NoError(t, err)
+		assert.Equal(t, data[10:], rest)
+	})
+
+	t.Run("negative position", func(t *testing.T) {
+		rs, _, err := NewBlobFromFile("testdata/demo1.jpg").NewReadSeeker()
+		require.NoError(t, err)
+		defer rs.Close()
+		_, err = io.ReadFull(rs, make([]byte, 10))
+		require.NoError(t, err)
+
+		_, err = rs.Seek(-11, io.SeekCurrent)
+		assert.Error(t, err)
+		rest, err := io.ReadAll(rs)
+		require.NoError(t, err)
+		assert.Equal(t, data[10:], rest)
+	})
+}
+
+func TestBlobNewReadSeeker_ReopenFailure(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name   string
+		reader io.ReadCloser
+		err    error
+	}{
+		{name: "nil reader with error", err: boom},
+		{name: "nil reader"},
+		{name: "non-seekable reader", reader: nopReadCloser{bytes.NewReader([]byte("012345"))}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opens int
+			b := &Blob{newReader: func() (io.ReadCloser, int64, error) {
+				opens++
+				if opens > 1 {
+					return tt.reader, 0, tt.err
+				}
+				return readSeekNopCloser{bytes.NewReader([]byte("012345"))}, 6, nil
+			}}
+			rs, _, err := b.NewReadSeeker()
+			require.NoError(t, err)
+			require.NoError(t, rs.Close())
+
+			require.NotPanics(t, func() {
+				rs, _, err = b.NewReadSeeker()
+			})
+			assert.Nil(t, rs)
+			require.Error(t, err)
+			if tt.err != nil {
+				assert.ErrorIs(t, err, tt.err)
+			}
+		})
+	}
+}
+
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestBlobNewReadSeeker_ClosesReaderOnTempFileError(t *testing.T) {
+	dir := t.TempDir() + "/missing"
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	reader := &closeTracker{Reader: bytes.NewReader([]byte("012345"))}
+	b := NewBlob(func() (io.ReadCloser, int64, error) {
+		return reader, 0, nil
+	})
+	_, _, err := b.NewReadSeeker()
+	require.Error(t, err)
+	assert.True(t, reader.closed)
+}

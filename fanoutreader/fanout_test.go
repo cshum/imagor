@@ -738,3 +738,63 @@ func TestFanoutReleaseMemoryCleanup(t *testing.T) {
 	// Should only get data up to release point, much less than 100KB
 	assert.Less(t, len(data), 10000)
 }
+
+func TestFanoutCloseDuringRead(t *testing.T) {
+	buf := bytes.Repeat([]byte("0123456789"), 10000)
+	for i := 0; i < 200; i++ {
+		r := New(io.NopCloser(bytes.NewReader(buf)), len(buf)).NewReader()
+		started := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			p := make([]byte, 64)
+			_, err := r.Read(p)
+			close(started)
+			for err == nil {
+				_, err = r.Read(p)
+			}
+			done <- err
+		}()
+		<-started
+		assert.NoError(t, r.Close())
+		if err := <-done; err != io.EOF {
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+		}
+	}
+}
+
+func TestFanoutCloseDuringEOF(t *testing.T) {
+	buf := []byte("abcdefghi")
+	for i := 0; i < 2000; i++ {
+		r := New(io.NopCloser(bytes.NewReader(buf)), len(buf)).NewReader()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = r.Read(make([]byte, len(buf)))
+		}()
+		assert.NoError(t, r.Close())
+		<-done
+		_, err := r.Read(make([]byte, 1))
+		assert.ErrorIs(t, err, io.ErrClosedPipe)
+	}
+}
+
+func TestFanoutCloseUnblocksRead(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	r := New(pr, 10).NewReader()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(r)
+		done <- err
+	}()
+	_, err := pw.Write([]byte("abc"))
+	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, r.Close())
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Read still blocked after Close")
+	}
+}

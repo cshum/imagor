@@ -63,9 +63,17 @@ func (r *MemoryBuffer) Read(b []byte) (n int, err error) {
 
 // Write implements the io.Writer interface.
 func (r *MemoryBuffer) Write(p []byte) (n int, err error) {
+	if r.i < 0 || r.i > int64(len(r.buf)) {
+		return 0, io.ErrShortWrite
+	}
 	n = copy(r.buf[r.i:], p)
-	r.s += int64(n)
 	r.i += int64(n)
+	if r.i > r.s {
+		r.s = r.i
+	}
+	if n < len(p) {
+		return n, io.ErrShortWrite
+	}
 	return n, nil
 }
 
@@ -79,6 +87,8 @@ func (r *MemoryBuffer) Seek(offset int64, whence int) (int64, error) {
 		abs = r.i + offset
 	case io.SeekEnd:
 		abs = r.s + offset
+	default:
+		return 0, errors.New("invalid argument")
 	}
 	if abs < 0 {
 		return 0, errors.New("invalid argument")

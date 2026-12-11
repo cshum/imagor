@@ -1,17 +1,19 @@
 package seekstream
 
 import (
+	"errors"
 	"io"
 )
 
 // SeekStream allows seeking on non-seekable io.ReadCloser source
 // by buffering read data using memory or temp file.
 type SeekStream struct {
-	source io.ReadCloser
-	buffer Buffer
-	size   int64
-	curr   int64
-	loaded bool
+	source  io.ReadCloser
+	buffer  Buffer
+	size    int64
+	curr    int64
+	loaded  bool
+	readErr error
 }
 
 // New SeekStream proving io.ReadCloser source and buffer interface
@@ -51,6 +53,8 @@ func (s *SeekStream) Read(p []byte) (n int, err error) {
 	}
 	if err == io.EOF {
 		s.loaded = true
+	} else if err != nil && s.readErr == nil {
+		s.readErr = err
 	}
 	s.size += int64(nn)
 	s.curr += int64(nn)
@@ -72,20 +76,25 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		if !s.loaded {
 			if s.curr != s.size {
 				n, err := s.buffer.Seek(s.size, io.SeekStart)
-				s.curr = n
 				if err != nil {
 					return n, err
 				}
+				s.curr = n
 			}
 			n, err := io.Copy(s.buffer, s.source)
-			if err != nil {
-				return 0, err
-			}
 			s.curr += n
 			s.size += n
+			if err != nil {
+				if s.readErr == nil {
+					s.readErr = err
+				}
+				return 0, err
+			}
 			s.loaded = true
 		}
 		dest = s.size + offset
+	default:
+		return 0, errors.New("invalid argument")
 	}
 	if !s.loaded && dest > s.size {
 		if s.curr != s.size {
@@ -105,8 +114,11 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		}
 	}
 	n, err := s.buffer.Seek(dest, io.SeekStart)
+	if err != nil {
+		return n, err
+	}
 	s.curr = n
-	return n, err
+	return n, nil
 }
 
 // Close implements the io.Closer interface.
@@ -133,4 +145,9 @@ func (s *SeekStream) Len() int {
 // Size returns the length of the underlying buffer
 func (s *SeekStream) Size() int64 {
 	return s.size
+}
+
+// Err returns the first source read error returned by Read or Seek.
+func (s *SeekStream) Err() error {
+	return s.readErr
 }
