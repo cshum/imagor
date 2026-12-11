@@ -149,6 +149,27 @@ func TestSeekStream_MemoryBuffer(t *testing.T) {
 	doSeekStreamTests(t, NewMemoryBuffer(10))
 }
 
+func TestSeekStream_SeekPastBufferedDataAfterRewind(t *testing.T) {
+	const data = "0123456789"
+	rs := New(io.NopCloser(strings.NewReader(data)), NewMemoryBuffer(int64(len(data))))
+	t.Cleanup(func() { assert.NoError(t, rs.Close()) })
+
+	_, err := io.ReadFull(rs, make([]byte, 4))
+	require.NoError(t, err)
+	_, err = rs.Seek(1, io.SeekStart)
+	require.NoError(t, err)
+	_, err = rs.Seek(7, io.SeekStart)
+	require.NoError(t, err)
+
+	_, err = rs.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	got, err := io.ReadAll(rs)
+	require.NoError(t, err)
+	if string(got) != data {
+		t.Errorf("read after rewind and forward seek = %q, want %q", got, data)
+	}
+}
+
 func TestAsyncReadSeeker(t *testing.T) {
 	buf := []byte("0123456789")
 	rs := NewAsync(io.NopCloser(bytes.NewReader(buf)), int64(len(buf)))
