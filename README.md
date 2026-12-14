@@ -1,26 +1,28 @@
 # imagor
 
 [![Test Status](https://github.com/cshum/imagor/workflows/test/badge.svg)](https://github.com/cshum/imagor/actions/workflows/test.yml)
-[![Codecov](https://img.shields.io/codecov/c/github/cshum/imagor
-)](https://codecov.io/gh/cshum/imagor)
+[![Codecov](https://img.shields.io/codecov/c/github/cshum/imagor)](https://codecov.io/gh/cshum/imagor)
 [![Docker Hub](https://img.shields.io/badge/docker-shumc/imagor-blue.svg)](https://hub.docker.com/r/shumc/imagor/)
 [![Docs](https://img.shields.io/badge/docs-docs.imagor.net-white)](https://docs.imagor.net)
 
 imagor is a fast, secure image processing server and Go library.
 
-imagor uses one of the most efficient image processing library
-[libvips](https://github.com/libvips/libvips) with Go binding [vipsgen](https://github.com/cshum/vipsgen). It is typically 4-8x [faster](https://github.com/libvips/libvips/wiki/Speed-and-memory-use) than using the quickest ImageMagick settings.
-imagor implements libvips [streaming](https://www.libvips.org/2019/11/29/True-streaming-for-libvips.html) that facilitates parallel processing pipelines, achieving high network throughput.
+imagor uses one of the most efficient image processing libraries,
+[libvips](https://github.com/libvips/libvips) with the Go binding [vipsgen](https://github.com/cshum/vipsgen). It is typically 4-8x [faster](https://github.com/libvips/libvips/wiki/Speed-and-memory-use) than using the quickest ImageMagick settings.
+imagor implements libvips [streaming](https://www.libvips.org/2019/11/29/True-streaming-for-libvips.html) to facilitate parallel processing pipelines and achieve high network throughput.
+[Benchmarks](https://docs.imagor.net/benchmarks) show imagor is one of the fastest image processing servers.
 
-imagor features a ton of image processing use cases, available as a HTTP server with first-class Docker support. It adopts the [thumbor](https://thumbor.readthedocs.io/en/latest/usage.html#image-endpoint) URL syntax representing a high-performance drop-in replacement.
+imagor supports a wide range of image-processing use cases, available as a HTTP server with first-class Docker support. It adopts the thumbor URL syntax representing a high-performance drop-in replacement.
 
-imagor is a Go library built with speed, security and extensibility in mind. Alongside there is [imagorvideo](https://github.com/cshum/imagorvideo) bringing video thumbnail capability through ffmpeg C bindings.
+imagor is built with speed, security and extensibility in mind. Alongside there is [imagorvideo](https://docs.imagor.net/imagorvideo) bringing video thumbnail capability through ffmpeg C bindings.
 
 ### Quick Start
 
 ```bash
 docker run -p 8000:8000 shumc/imagor -imagor-unsafe -imagor-auto-webp
 ```
+
+[![Deploy on Elestio](https://elest.io/images/logos/deploy-to-elestio-btn.png)](https://dash.elest.io/deploy?soft=Imagor&id=203)
 
 Original images:
 
@@ -44,12 +46,18 @@ http://localhost:8000/unsafe/fit-in/200x150/filters:fill(yellow):watermark(raw.g
 
 <img src="https://raw.githubusercontent.com/cshum/imagor/master/testdata/demo1.jpg" height="100" /> <img src="https://raw.githubusercontent.com/cshum/imagor/master/testdata/demo2.jpg" height="100" /> <img src="https://raw.githubusercontent.com/cshum/imagor/master/testdata/demo4.jpg" height="100" /> <img src="https://raw.githubusercontent.com/cshum/imagor/master/testdata/demo3.gif" height="100" /> <img src="https://raw.githubusercontent.com/cshum/imagor/master/testdata/demo5.gif" height="100" />
 
-> [!NOTE]
-> Ready to dive deeper? Check out [Documentation](https://docs.imagor.net/)
+## Documentation
 
-#### Additional from kumparan
-Usage of imagor:
-  -imagor-image-error-fallback
-    imagor image fallback in base64 when error loading image from storage
-  -sentry-dsn
-    include sentry dsn to integrate imagor with sentry
+Full documentation is available at [docs.imagor.net](https://docs.imagor.net).
+
+- [Image Endpoint](https://docs.imagor.net/image-endpoint)
+- [Filters](https://docs.imagor.net/filters)
+- [Storage](https://docs.imagor.net/storage)
+- [Security](https://docs.imagor.net/security)
+- [Configuration](https://docs.imagor.net/configuration)
+
+### Additional from kumparan
+
+- `-imagor-image-error-fallback` / `IMAGOR_IMAGE_ERROR_FALLBACK`: base64 image served when the source image fails to load
+- `-sentry-dsn` / `SENTRY_DSN`: send error logs to Sentry
+- `base64/` path segment: `POST {"base64": "..."}` to process an inline base64 image

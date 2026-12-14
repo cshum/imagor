@@ -1,11 +1,15 @@
 package vipsprocessor
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image/gif"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,13 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/kumparan/imagor"
 	"github.com/kumparan/imagor/imagorpath"
 	"github.com/kumparan/imagor/storage/filestorage"
-	"github.com/cshum/vipsgen/vips"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"golang.org/x/image/bmp"
 )
 
 var testDataDir string
@@ -37,6 +42,27 @@ type test struct {
 	path          string
 	checkTypeOnly bool
 	arm64Golden   bool
+}
+
+type nonSeekableReadCloser struct {
+	io.Reader
+}
+
+func (r *nonSeekableReadCloser) Close() error { return nil }
+
+// bmpHeaderOnly returns a 24-bit BMP header declaring w x h, with no pixel data.
+func bmpHeaderOnly(w, h int32) []byte {
+	b := make([]byte, 54)
+	copy(b, "BM")
+	le := binary.LittleEndian
+	le.PutUint32(b[2:], 54)  // file size
+	le.PutUint32(b[10:], 54) // pixel data offset
+	le.PutUint32(b[14:], 40) // BITMAPINFOHEADER
+	le.PutUint32(b[18:], uint32(w))
+	le.PutUint32(b[22:], uint32(h))
+	le.PutUint16(b[26:], 1)  // planes
+	le.PutUint16(b[28:], 24) // bits per pixel
+	return b
 }
 
 func TestMain(m *testing.M) {
@@ -116,6 +142,115 @@ func TestProcessor(t *testing.T) {
 			{name: "export avif", path: "filters:format(avif):quality(70)/gopher-front.png", checkTypeOnly: true},
 			{name: "export heif", path: "filters:format(heif):quality(70)/gopher-front.png", checkTypeOnly: true},
 		}, WithDebug(true), WithLogger(zap.NewExample()))
+	})
+	t.Run("vips lossless filter", func(t *testing.T) {
+		var resultDir = filepath.Join(testDataDir, "golden")
+		doGoldenTests(t, resultDir, []test{
+			{name: "lossless webp", path: "filters:format(webp):lossless()/gopher-front.png", arm64Golden: true},
+			{name: "lossless webp with quality", path: "filters:format(webp):lossless():quality(60)/gopher-front.png", arm64Golden: true},
+			{name: "lossless noop jpeg", path: "filters:format(jpeg):lossless():quality(70)/gopher-front.png"},
+			{name: "lossless noop png", path: "filters:format(png):lossless()/gopher-front.png"},
+			{name: "lossless skips max_bytes retry", path: "filters:format(webp):lossless():max_bytes(100)/gopher-front.png", arm64Golden: true},
+		}, WithDebug(true), WithLogger(zap.NewExample()))
+	})
+	t.Run("vips jxl keeps the libvips quality", func(t *testing.T) {
+		load := func(image string) (*imagor.Blob, error) {
+			return imagor.NewBlobFromFile(filepath.Join(testDataDir, "gopher-front.png")), nil
+		}
+		render := func(path string) []byte {
+			out, err := v.Process(context.Background(),
+				imagor.NewBlobFromFile(filepath.Join(testDataDir, "gopher-front.png")),
+				imagorpath.Parse(path), load)
+			require.NoError(t, err)
+			buf, err := out.ReadAll()
+			require.NoError(t, err)
+			return buf
+		}
+		// No filter means the quality of libvips, 75: the encoder stays out of
+		// it, and quality() is what decides.
+		def := render("100x100/filters:format(jxl)/gopher-front.png")
+		at75 := render("100x100/filters:format(jxl):quality(75)/gopher-front.png")
+		at90 := render("100x100/filters:format(jxl):quality(90)/gopher-front.png")
+		assert.Equal(t, at75, def)
+		assert.Less(t, len(def), len(at90))
+	})
+
+	t.Run("vips lossless webp round-trip", func(t *testing.T) {
+		src, err := vips.NewImageFromFile(filepath.Join(testDataDir, "gopher-front.png"), nil)
+		require.NoError(t, err)
+		defer src.Close()
+
+		buf, err := v.export(src, vips.ImageTypeWebp, 0, 0, false, 0, false, true)
+		require.NoError(t, err)
+
+		out, err := vips.NewImageFromBuffer(buf, nil)
+		require.NoError(t, err)
+		defer out.Close()
+
+		require.Equal(t, src.Width(), out.Width(), "width must match")
+		require.Equal(t, src.Height(), out.Height(), "height must match")
+		require.Equal(t, src.Bands(), out.Bands(), "band count must match")
+	})
+	t.Run("vips lossless round-trip pixel-exact", func(t *testing.T) {
+		src, err := vips.NewImageFromFile(filepath.Join(testDataDir, "gopher-front.png"), nil)
+		require.NoError(t, err)
+		defer src.Close()
+
+		for _, f := range []struct {
+			name   string
+			format vips.ImageType
+		}{
+			{"jxl", vips.ImageTypeJxl},
+			{"avif", vips.ImageTypeAvif},
+			{"heif", vips.ImageTypeHeif},
+			{"jp2k", vips.ImageTypeJp2k},
+		} {
+			t.Run(f.name, func(t *testing.T) {
+				buf, err := v.export(src, f.format, 0, 0, false, 0, false, true)
+				require.NoError(t, err)
+
+				out, err := vips.NewImageFromBuffer(buf, nil)
+				require.NoError(t, err)
+				defer out.Close()
+
+				require.Equal(t, src.Width(), out.Width(), "width must match")
+				require.Equal(t, src.Height(), out.Height(), "height must match")
+				require.Equal(t, src.Bands(), out.Bands(), "band count must match")
+
+				require.NoError(t, out.Subtract(src))
+				require.NoError(t, out.Abs())
+				maxDiff, err := out.Max(nil)
+				require.NoError(t, err)
+				require.Equal(t, 0.0, maxDiff, "non-zero pixel diff means encoding was lossy")
+			})
+		}
+	})
+	t.Run("invert filter round-trip pixel-exact", func(t *testing.T) {
+		filterFn, ok := v.Filters["invert"]
+		require.True(t, ok, "invert filter must be registered")
+
+		src, err := vips.NewImageFromFile(filepath.Join(testDataDir, "gopher-front.png"), nil)
+		require.NoError(t, err)
+		defer src.Close()
+
+		out, err := vips.NewImageFromFile(filepath.Join(testDataDir, "gopher-front.png"), nil)
+		require.NoError(t, err)
+		defer out.Close()
+
+		_, err = filterFn(context.Background(), out, nil)
+		require.NoError(t, err)
+		_, err = filterFn(context.Background(), out, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, src.Width(), out.Width(), "width must match")
+		require.Equal(t, src.Height(), out.Height(), "height must match")
+		require.Equal(t, src.Bands(), out.Bands(), "band count must match")
+
+		require.NoError(t, out.Subtract(src))
+		require.NoError(t, out.Abs())
+		maxDiff, err := out.Max(nil)
+		require.NoError(t, err)
+		require.Equal(t, 0.0, maxDiff, "double invert must restore original pixels")
 	})
 	t.Run("meta", func(t *testing.T) {
 		var resultDir = filepath.Join(testDataDir, "golden")
@@ -219,11 +354,14 @@ func TestProcessor(t *testing.T) {
 			{name: "max_bytes", path: "filters:max_bytes(60000):format(jpg):fill(white)/gopher.png"},
 			{name: "max_bytes 2", path: "filters:max_bytes(6000):format(jpg):fill(white)/gopher.png"},
 			{name: "fill auto", path: "fit-in/400x400/filters:fill(auto)/find_trim.png"},
-			{name: "fill auto bottom-right", path: "fit-in/400x400/filters:fill(auto,bottom-right)/find_trim.png"},
 			{name: "resize top flip blur", path: "200x-210/top/filters:blur(5):sharpen(5):background_color(ffff00):format(jpeg):quality(70)/gopher.png"},
 			{name: "blur sharpen 2", path: "200x-210/top/filters:blur(1,2):sharpen(1,2):background_color(ff0):format(jpeg):quality(70)/gopher.png"},
 			{name: "crop stretch top flip", path: "10x20:3000x5000/stretch/100x200/filters:brightness(-20):contrast(50):rgb(10,-50,30):fill(black)/gopher.png"},
 			{name: "crop-percent stretch top flip", path: "0.006120x0.008993:1.0x1.0/stretch/100x200/filters:brightness(-20):contrast(50):rgb(10,-50,30):fill(black)/gopher.png"},
+			{name: "rotate 45 still", path: "filters:rotate(45)/gopher-front.png"},
+			{name: "rotate 45 fill", path: "filters:rotate(45):fill(yellow)/gopher-front.png"},
+			{name: "rotate -45", path: "filters:rotate(-45)/gopher-front.png"},
+			{name: "rotate 45 animated", path: "filters:rotate(45)/dancing-banana.gif", arm64Golden: true},
 			{name: "padding rotation fill blur grayscale", path: "/fit-in/200x210/20x20/filters:rotate(90):rotate(270):rotate(180):fill(blur):grayscale()/gopher.png"},
 			{name: "fill round_corner", path: "fit-in/0x210/filters:fill(yellow):round_corner(40,60,green)/gopher.png"},
 			{name: "grayscale fill none", path: "fit-in/100x100/filters:fill(none)/2bands.png", checkTypeOnly: true},
@@ -498,6 +636,144 @@ func TestProcessor(t *testing.T) {
 			http.MethodGet, "/unsafe/100x100/bmp_24.bmp", nil))
 		assert.Equal(t, 422, w.Code)
 	})
+	t.Run("resolution checked before decode without shrink-on-load", func(t *testing.T) {
+		// Only the loaders libvips can pre-shrink or scale (jpeg, webp) reach the
+		// thumbnail source; gif, avif and heif decode at full size, so the
+		// declared dimensions are checked before any pixel is read.
+		paths := []struct {
+			path string
+			want int
+		}{
+			{"/unsafe/fit-in/50x50/dancing-banana.gif", 422},
+			{"/unsafe/fit-in/50x50/gopher-front.avif", 422},
+			{"/unsafe/fit-in/50x50/gopher-front.heif", 422},
+			// jpeg keeps its loader shrink, so only the output is judged
+			{"/unsafe/fit-in/50x50/demo1.jpg", 200},
+		}
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithProcessors(NewProcessor(WithMaxResolution(10000))),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+		for _, tt := range paths {
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			assert.Equal(t, tt.want, w.Code, tt.path)
+		}
+
+		app = imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithProcessors(NewProcessor()),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+		for _, tt := range paths {
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			assert.Equal(t, 200, w.Code, tt.path)
+		}
+	})
+	t.Run("heif embedded thumbnail is not used for a larger request", func(t *testing.T) {
+		// heic-thumbnail.heic is 2000x2000 with a 320x320 embedded thumbnail. The
+		// image route asks heifload for the main image, or a request larger than
+		// the thumbnail would be served the thumbnail.
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithProcessors(NewProcessor()),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+		for _, tc := range []struct {
+			path  string
+			width int
+		}{
+			{"/unsafe/fit-in/1000x1000/heic-thumbnail.heic", 1000},
+			{"/unsafe/fit-in/3000x3000/heic-thumbnail.heic", 2000},
+		} {
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			require.Equal(t, 200, w.Code, tc.path)
+			img, err := vips.NewImageFromBuffer(w.Body.Bytes(), nil)
+			require.NoError(t, err, tc.path)
+			assert.Equal(t, tc.width, img.Width(), tc.path)
+			img.Close()
+		}
+	})
+
+	t.Run("grayscale composite regressions", func(t *testing.T) {
+		stub := &stubDetector{regions: []imagor.DetectorRegion{{
+			Left: 0.1, Top: 0.1, Right: 0.4, Bottom: 0.6, Name: "face",
+		}}}
+		tests := []struct {
+			name          string
+			path          string
+			processorOpts []Option
+			checkSrgb     bool
+		}{
+			{
+				name:          "watermark",
+				path:          "/unsafe/600x400/center/middle/filters:grayscale():watermark(gopher-front.png,-10,-10,0,13,none)/demo1.jpg",
+				processorOpts: []Option{WithDebug(true)},
+			},
+			{
+				name:          "contrast watermark",
+				path:          "/unsafe/600x400/center/middle/filters:grayscale():contrast(20):watermark(gopher-front.png,-10,-10,30,25,none)/demo1.jpg",
+				processorOpts: []Option{WithDebug(true)},
+				checkSrgb:     true,
+			},
+			{
+				name:          "round corner",
+				path:          "/unsafe/filters:grayscale():round_corner(20):format(png)/demo1.jpg",
+				processorOpts: []Option{WithDebug(true)},
+			},
+			{
+				name:          "redact oval",
+				path:          "/unsafe/filters:grayscale():redact_oval()/demo1.jpg",
+				processorOpts: []Option{WithDebug(true), WithDetector(stub)},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				app := imagor.New(
+					imagor.WithLoaders(filestorage.New(testDataDir)),
+					imagor.WithUnsafe(true),
+					imagor.WithDebug(true),
+					imagor.WithLogger(zap.NewExample()),
+					imagor.WithProcessors(NewProcessor(tt.processorOpts...)),
+				)
+				require.NoError(t, app.Startup(context.Background()))
+				t.Cleanup(func() {
+					assert.NoError(t, app.Shutdown(context.Background()))
+				})
+
+				w := httptest.NewRecorder()
+				app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tt.path, nil))
+
+				require.Equal(t, 200, w.Code)
+				blob := imagor.NewBlobFromBytes(w.Body.Bytes())
+				assert.NotEqual(t, imagor.BlobTypeUnknown, blob.BlobType())
+
+				img, err := vips.NewImageFromBuffer(w.Body.Bytes(), nil)
+				require.NoError(t, err)
+				defer img.Close()
+				assert.GreaterOrEqual(t, img.Bands(), 3)
+				if tt.checkSrgb {
+					assert.Equal(t, vips.InterpretationSrgb, img.Interpretation())
+				}
+			})
+		}
+	})
 	t.Run("unlimited does not break loaders without unlimited support", func(t *testing.T) {
 		app := imagor.New(
 			imagor.WithLoaders(filestorage.New(testDataDir)),
@@ -526,6 +802,79 @@ func TestProcessor(t *testing.T) {
 			})
 		}
 	})
+	t.Run("auto avif falls back to animated webp", func(t *testing.T) {
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithAutoAVIF(true),
+			imagor.WithAutoWebP(true),
+			imagor.WithProcessors(NewProcessor()),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/unsafe/dancing-banana.gif", nil)
+		r.Header.Set("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+
+		require.Equal(t, 200, w.Code)
+		assert.Equal(t, "image/webp", w.Header().Get("Content-Type"))
+		assert.Equal(t, "Accept", w.Header().Get("Vary"))
+
+		blob := imagor.NewBlobFromBytes(w.Body.Bytes())
+		assert.Equal(t, imagor.BlobTypeWEBP, blob.BlobType())
+
+		img, err := vips.NewImageFromBuffer(w.Body.Bytes(), &vips.LoadOptions{N: -1})
+		require.NoError(t, err)
+		defer img.Close()
+		assert.Greater(t, img.Height(), img.PageHeight(), "expected animated frames to be preserved")
+	})
+	t.Run("animated gif filters apply without dropping frames", func(t *testing.T) {
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithProcessors(NewProcessor()),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+
+		fetch := func(path string) []byte {
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/unsafe/"+path, nil))
+			require.Equal(t, 200, w.Code)
+			return w.Body.Bytes()
+		}
+
+		baseline := fetch("dancing-banana.gif")
+		baseGIF, err := gif.DecodeAll(bytes.NewReader(baseline))
+		require.NoError(t, err)
+
+		for _, tt := range []struct {
+			name string
+			path string
+		}{
+			{name: "pixelate", path: "filters:pixelate(8)/dancing-banana.gif"},
+			{name: "saturation", path: "filters:saturation(-50)/dancing-banana.gif"},
+			{name: "hue", path: "filters:hue(60)/dancing-banana.gif"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				body := fetch(tt.path)
+				assert.False(t, bytes.Equal(baseline, body), "filtered GIF must differ from baseline")
+
+				gotGIF, err := gif.DecodeAll(bytes.NewReader(body))
+				require.NoError(t, err)
+				assert.Len(t, gotGIF.Image, len(baseGIF.Image), "frame count must be preserved")
+				assert.Equal(t, baseGIF.Delay, gotGIF.Delay, "frame delays must be preserved")
+				assert.Equal(t, baseGIF.Disposal, gotGIF.Disposal, "disposal method must be preserved")
+				assert.Equal(t, baseGIF.LoopCount, gotGIF.LoopCount, "loop count must be preserved")
+			})
+		}
+	})
 	t.Run("resolution exceeded bmp 2", func(t *testing.T) {
 		app := imagor.New(
 			imagor.WithLoaders(filestorage.New(testDataDir)),
@@ -545,6 +894,37 @@ func TestProcessor(t *testing.T) {
 		app.ServeHTTP(w, httptest.NewRequest(
 			http.MethodGet, "/unsafe/100x100/bmp_24.bmp", nil))
 		assert.Equal(t, 422, w.Code)
+	})
+	t.Run("bmp fallback header guard", func(t *testing.T) {
+		p := NewProcessor()
+		_, err := p.loadImageFromBMP(bytes.NewReader(bmpHeaderOnly(40000, 40000)))
+		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)
+
+		p = NewProcessor(WithMaxResolution(10_000))
+		_, err = p.loadImageFromBMP(bytes.NewReader(bmpHeaderOnly(4000, 4000)))
+		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)
+
+		p = NewProcessor(WithMaxWidth(199))
+		_, err = p.loadImageFromBMP(bytes.NewReader(bmpHeaderOnly(400, 10)))
+		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)
+
+		p = NewProcessor(WithMaxHeight(199))
+		_, err = p.loadImageFromBMP(bytes.NewReader(bmpHeaderOnly(10, 400)))
+		assert.ErrorIs(t, err, imagor.ErrMaxResolutionExceeded)
+	})
+	t.Run("bmp fallback decodes after header replay", func(t *testing.T) {
+		p := NewProcessor()
+		for _, name := range []string{"bmp_24.bmp", "lena_gray.bmp"} {
+			buf, err := os.ReadFile(filepath.Join(testDataDir, name))
+			require.NoError(t, err)
+			want, err := bmp.Decode(bytes.NewReader(buf))
+			require.NoError(t, err)
+			img, err := p.loadImageFromBMP(bytes.NewReader(buf))
+			require.NoError(t, err, name)
+			assert.Equal(t, want.Bounds().Dx(), img.Width(), name)
+			assert.Equal(t, want.Bounds().Dy(), img.Height(), name)
+			img.Close()
+		}
 	})
 	t.Run("resolution exceeded max frames within", func(t *testing.T) {
 		app := imagor.New(
@@ -586,6 +966,29 @@ func TestProcessor(t *testing.T) {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(
 			http.MethodGet, "/unsafe/dancing-banana.gif", nil))
+		assert.Equal(t, 422, w.Code)
+	})
+	t.Run("no memory leak when filter errors after image has been loaded", func(t *testing.T) {
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithUnsafe(true),
+			imagor.WithDebug(true),
+			imagor.WithLogger(zap.NewExample()),
+			imagor.WithProcessors(NewProcessor(
+				WithDebug(true),
+				WithFilter("error", func(_ context.Context, _ *vips.Image, _ imagor.LoadFunc, _ ...string) (bool, error) {
+					return false, imagor.NewError("boom", 422)
+				}),
+			)),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() {
+			assert.NoError(t, app.Shutdown(context.Background()))
+		})
+		// memory leaks are caught by the ReportLeaks check
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(
+			http.MethodGet, "/unsafe/filters:error()/gopher-front.png", nil))
 		assert.Equal(t, 422, w.Code)
 	})
 	t.Run("image cache — LoadFromCache returns cached blob", func(t *testing.T) {
@@ -685,6 +1088,20 @@ func TestProcessor(t *testing.T) {
 		assert.Nil(t, img)
 		assert.Equal(t, imagor.ErrUnsupportedFormat, err)
 	})
+	t.Run("source reader prefers read seeker by default", func(t *testing.T) {
+		payload := []byte("plain-text-payload")
+		blob := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+			return &nonSeekableReadCloser{Reader: bytes.NewReader(payload)}, int64(len(payload)), nil
+		})
+
+		p := NewProcessor()
+		reader, err := p.newSourceReaderFromBlob(blob)
+		require.NoError(t, err)
+		defer func() { _ = reader.Close() }()
+
+		_, ok := reader.(io.ReadSeeker)
+		assert.True(t, ok, "default source reader should be seekable")
+	})
 	t.Run("raw routed to dcrawload when available", func(t *testing.T) {
 		// BlobTypeRAF (Fuji RAF) with hasDcrawload=true must be routed to dcrawload,
 		// not fall through to ImageMagick. Fake data causes a dcrawload parse
@@ -727,6 +1144,36 @@ func TestProcessor(t *testing.T) {
 		defer img.Close()
 		assert.Greater(t, img.Width(), 0)
 		assert.Greater(t, img.Height(), 0)
+	})
+	t.Run("avif and heif thumbnail source loads", func(t *testing.T) {
+		ctx := context.Background()
+		p := NewProcessor(WithDebug(true))
+		require.NoError(t, p.Startup(ctx))
+		defer func() { assert.NoError(t, p.Shutdown(ctx)) }()
+
+		for _, tc := range []struct {
+			name string
+			file string
+			typ  imagor.BlobType
+		}{
+			{name: "avif", file: "gopher-front.avif", typ: imagor.BlobTypeAVIF},
+			{name: "heif", file: "gopher-front.heif", typ: imagor.BlobTypeHEIF},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				blob := imagor.NewBlobFromFile(filepath.Join(testDataDir, tc.file))
+				require.Equal(t, tc.typ, blob.BlobType())
+
+				img, err := p.NewThumbnail(ctx, blob, 67, 67, vips.InterestingNone, vips.SizeDown, 1, 1, 0)
+				require.NoError(t, err)
+				require.NotNil(t, img)
+				defer img.Close()
+
+				assert.Greater(t, img.Width(), 0)
+				assert.Greater(t, img.PageHeight(), 0)
+				assert.LessOrEqual(t, img.Width(), 67)
+				assert.LessOrEqual(t, img.PageHeight(), 67)
+			})
+		}
 	})
 	t.Run("cr2 is BlobTypeCR2 and IsRaw", func(t *testing.T) {
 		// BlobTypeCR2 must be detected by TIFF header + "CR" at [8:10].
@@ -1315,6 +1762,33 @@ func TestParseColorImage(t *testing.T) {
 	}
 }
 
+// A color: source that is not a colour skips the loader, so there is no image
+// to decode. It must be refused, not crash the process.
+func TestInvalidColorImageIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options []Option
+		path    string
+	}{
+		{"name", nil, "/unsafe/400x400/color:hello"},
+		{"short hex", nil, "/unsafe/400x400/color:12345"},
+		{"trailing path", nil, "/unsafe/400x400/color:ff8800/testdata/photo.jpg"},
+		{"fit-in", nil, "/unsafe/fit-in/400x400/color:hello"},
+		{"no size", nil, "/unsafe/color:hello"},
+		{"preview", nil, "/unsafe/400x400/filters:preview()/color:hello"},
+		{"meta", nil, "/unsafe/meta/400x400/color:hello"},
+		{"nested path", nil, "/unsafe/400x400/path:200x200/color:hello"},
+		{"unlimited", []Option{WithUnlimited(true)}, "/unsafe/400x400/color:hello"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := imagor.New(imagor.WithUnsafe(true), imagor.WithProcessors(NewProcessor(tc.options...)))
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+}
+
 func TestParseHexColorRGBA(t *testing.T) {
 	tests := []struct {
 		hex        string
@@ -1350,4 +1824,546 @@ type loaderFunc func(r *http.Request, image string) (blob *imagor.Blob, err erro
 
 func (f loaderFunc) Get(r *http.Request, image string) (*imagor.Blob, error) {
 	return f(r, image)
+}
+
+// truncatedReader serves half of its data and then reports err instead of
+// io.EOF, the way an interrupted upstream body or an expired load timeout looks
+// to the reader.
+type truncatedReader struct {
+	r   *bytes.Reader
+	err error
+}
+
+func (r *truncatedReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err == io.EOF {
+		return 0, r.err
+	}
+	return n, err
+}
+
+func (r *truncatedReader) Seek(offset int64, whence int) (int64, error) {
+	return r.r.Seek(offset, whence)
+}
+
+func (r *truncatedReader) Close() error { return nil }
+
+func truncatedTestBlob(t *testing.T, image string) *imagor.Blob {
+	data, err := os.ReadFile(filepath.Join(testDataDir, image))
+	require.NoError(t, err)
+	return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return &truncatedReader{
+			r:   bytes.NewReader(data[:len(data)/2]),
+			err: io.ErrUnexpectedEOF,
+		}, int64(len(data)), nil
+	})
+}
+
+// truncatedCleanTestBlob ends cleanly at 80%, like a cut close-delimited body.
+func truncatedCleanTestBlob(t *testing.T, image string) *imagor.Blob {
+	data, err := os.ReadFile(filepath.Join(testDataDir, image))
+	require.NoError(t, err)
+	cut := data[:len(data)*8/10]
+	return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(bytes.NewReader(cut)), int64(len(cut)), nil
+	})
+}
+
+func TestProcessSourceTruncatedImage(t *testing.T) {
+	// The cut is past the header, so only fail_on catches it. GIF is left out:
+	// gifload drops missing frames without an error.
+	processor := NewProcessor()
+	require.NoError(t, processor.Startup(context.Background()))
+
+	for _, image := range []string{"Canon_40D.jpg", "gopher.png"} {
+		t.Run(image+" not stored", func(t *testing.T) {
+			resultDir := t.TempDir()
+			app := imagor.New(
+				imagor.WithUnsafe(true),
+				imagor.WithLoaders(loaderFunc(func(r *http.Request, p string) (*imagor.Blob, error) {
+					return truncatedCleanTestBlob(t, image), nil
+				})),
+				imagor.WithProcessors(processor),
+				imagor.WithResultStorages(filestorage.New(resultDir)),
+			)
+			require.NoError(t, app.Startup(context.Background()))
+			t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(
+				http.MethodGet, "/unsafe/fit-in/100x100/"+image, nil))
+			assert.Equal(t, http.StatusNotAcceptable, w.Code)
+
+			stored := 0
+			require.NoError(t, filepath.Walk(resultDir, func(path string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					stored++
+				}
+				return nil
+			}))
+			assert.Zero(t, stored)
+		})
+	}
+}
+
+func TestProcessSourceReadError(t *testing.T) {
+	// libvips reports a failed source read to the loader as end of file, and
+	// jpegload with the default fail_on=none fills the missing part and
+	// succeeds, so the truncation only shows up here.
+	//
+	// No Shutdown: stopping the last processor shuts libvips down for every
+	// test after this one.
+	processor := NewProcessor()
+	require.NoError(t, processor.Startup(context.Background()))
+
+	t.Run("process fails", func(t *testing.T) {
+		out, err := processor.Process(context.Background(), truncatedTestBlob(t, "demo1.jpg"),
+			imagorpath.Params{Image: "demo1.jpg", Width: 100, Height: 100, FitIn: true}, nil)
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		assert.Nil(t, out)
+	})
+
+	t.Run("result not stored", func(t *testing.T) {
+		// The half image must not reach result storage: it would be served from
+		// there long after the source recovered.
+		resultDir := t.TempDir()
+		app := imagor.New(
+			imagor.WithUnsafe(true),
+			imagor.WithLoaders(loaderFunc(func(r *http.Request, image string) (*imagor.Blob, error) {
+				return truncatedTestBlob(t, "demo1.jpg"), nil
+			})),
+			imagor.WithProcessors(processor),
+			imagor.WithResultStorages(filestorage.New(resultDir)),
+		)
+		require.NoError(t, app.Startup(context.Background()))
+		t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(
+			http.MethodGet, "/unsafe/fit-in/100x100/demo1.jpg", nil))
+		assert.Equal(t, http.StatusInternalServerError, w.Code)
+
+		stored := 0
+		require.NoError(t, filepath.Walk(resultDir, func(path string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() {
+				stored++
+			}
+			return nil
+		}))
+		assert.Zero(t, stored)
+	})
+}
+
+func webpHeader(chunk string, flags byte) []byte {
+	b := make([]byte, 32)
+	copy(b[0:4], "RIFF")
+	copy(b[8:12], "WEBP")
+	copy(b[12:16], chunk)
+	b[20] = flags
+	return b
+}
+
+func TestIsStaticWebP(t *testing.T) {
+	tests := []struct {
+		name   string
+		header []byte
+		want   bool
+	}{
+		{"VP8 lossy", webpHeader("VP8 ", 0), true},
+		{"VP8L lossless", webpHeader("VP8L", 0), true},
+		{"VP8X static", webpHeader("VP8X", 0x08|0x04|0x10|0x20), true},
+		{"VP8X animated", webpHeader("VP8X", 0x02), false},
+		{"VP8X animated with other flags", webpHeader("VP8X", 0x1a), false},
+		{"unknown chunk", webpHeader("ABCD", 0), false},
+		{"truncated", webpHeader("VP8 ", 0)[:20], false},
+		{"empty", nil, false},
+		{"not RIFF", append([]byte("RIFX"), webpHeader("VP8 ", 0)[4:]...), false},
+		{"not WEBP", append(webpHeader("VP8 ", 0)[:8], append([]byte("WAVE"), webpHeader("VP8 ", 0)[12:]...)...), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isStaticWebP(tt.header))
+		})
+	}
+}
+
+func TestIsMultiPage(t *testing.T) {
+	read := func(name string) *imagor.Blob {
+		return imagor.NewBlobFromFile(filepath.Join(testDataDir, name))
+	}
+	tests := []struct {
+		name    string
+		blob    *imagor.Blob
+		n, page int
+		want    bool
+	}{
+		{"nil", nil, -1, 1, false},
+		{"VP8 static", imagor.NewBlobFromBytes(webpHeader("VP8 ", 0)), -1, 1, false},
+		{"VP8L static", imagor.NewBlobFromBytes(webpHeader("VP8L", 0)), -1, 1, false},
+		{"VP8X static", imagor.NewBlobFromBytes(webpHeader("VP8X", 0x10)), -1, 0, false},
+		{"VP8X static page", imagor.NewBlobFromBytes(webpHeader("VP8X", 0)), -1, 2, true},
+		{"VP8X animated", imagor.NewBlobFromBytes(webpHeader("VP8X", 0x02)), -1, 1, true},
+		{"VP8X animated single frame", imagor.NewBlobFromBytes(webpHeader("VP8X", 0x02)), 1, 1, false},
+		{"unknown chunk fails safe", imagor.NewBlobFromBytes(webpHeader("ABCD", 0)), -1, 1, true},
+		{"demo3.webp", read("demo3.webp"), -1, 1, true},
+		{"gif", read("demo3.gif"), -1, 1, true},
+		{"pdf", read("sample.pdf"), -1, 1, true},
+		{"jpeg", read("demo1.jpg"), -1, 1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isMultiPage(tt.blob, tt.n, tt.page))
+		})
+	}
+}
+
+func TestProcessWebP(t *testing.T) {
+	ctx := context.Background()
+	p := NewProcessor()
+	require.NoError(t, p.Startup(ctx))
+
+	src, err := vips.NewImageFromFile(filepath.Join(testDataDir, "gopher-front.png"), nil)
+	require.NoError(t, err)
+	defer src.Close()
+
+	for _, lossless := range []bool{false, true} {
+		buf, err := src.WebpsaveBuffer(&vips.WebpsaveBufferOptions{Lossless: lossless})
+		require.NoError(t, err)
+		blob := imagor.NewBlobFromBytes(buf)
+		require.Equal(t, imagor.BlobTypeWEBP, blob.BlobType())
+		require.True(t, isStaticWebP(blob.Sniff()))
+
+		reqCtx := withContext(ctx)
+		img, err := p.NewThumbnail(reqCtx, blob, 100, 100, vips.InterestingNone, vips.SizeBoth, -1, 1, 0)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, img.Width(), 100)
+		assert.LessOrEqual(t, img.Height(), 100)
+		assert.Equal(t, img.Height(), img.PageHeight())
+		img.Close()
+		contextDone(reqCtx)
+
+		out, err := p.Process(ctx, blob, imagorpath.Parse("fit-in/100x100/image.webp"), nil)
+		require.NoError(t, err)
+		outBuf, err := out.ReadAll()
+		require.NoError(t, err)
+		meta, err := vips.NewImageFromBuffer(outBuf, nil)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, meta.Width(), 100)
+		assert.LessOrEqual(t, meta.Height(), 100)
+		meta.Close()
+	}
+
+	buf, err := os.ReadFile(filepath.Join(testDataDir, "demo3.webp"))
+	require.NoError(t, err)
+	srcAnim, err := vips.NewImageFromBuffer(buf, &vips.LoadOptions{N: -1})
+	require.NoError(t, err)
+	frames := srcAnim.Height() / srcAnim.PageHeight()
+	srcAnim.Close()
+	require.Greater(t, frames, 1)
+
+	out, err := p.Process(ctx, imagor.NewBlobFromBytes(buf), imagorpath.Parse("fit-in/100x100/image.webp"), nil)
+	require.NoError(t, err)
+	outBuf, err := out.ReadAll()
+	require.NoError(t, err)
+	img, err := vips.NewImageFromBuffer(outBuf, &vips.LoadOptions{N: -1})
+	require.NoError(t, err)
+	defer img.Close()
+	assert.Equal(t, frames, img.Height()/img.PageHeight())
+	assert.LessOrEqual(t, img.Width(), 100)
+	assert.LessOrEqual(t, img.PageHeight(), 100)
+}
+
+var sequentialAccessFiles = []string{
+	"gopher.png",
+	"gopher.tiff",
+	"test.svg",
+	"sample.pdf",
+	"jxl-isobmff.jxl",
+	"gopher.jp2",
+	"bmp_24.bmp",
+	"gopher-front.avif",
+	"gopher-front.heif",
+	"dancing-banana.gif",
+	"nyan-cat.gif",
+	"demo3.webp",
+	"gopher-exif-orientation-cw90.png",
+	"gopher-landscape-exif-cw90.png",
+}
+
+func TestNewThumbnailSequentialAccess(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	crops := []vips.Interesting{
+		vips.InterestingNone, vips.InterestingCentre, vips.InterestingLow,
+		vips.InterestingHigh, vips.InterestingAttention,
+	}
+	for _, file := range sequentialAccessFiles {
+		for _, n := range []int{1, -1} {
+			for _, crop := range crops {
+				ctx := withContext(context.Background())
+				blob := imagor.NewBlobFromFile(filepath.Join(testDataDir, file))
+				img, err := v.NewThumbnail(ctx, blob, 40, 30, crop, vips.SizeBoth, n, 1, 0)
+				require.NoError(t, err, "%s n=%d crop=%v", file, n, crop)
+				buf, err := img.PngsaveBuffer(nil)
+				require.NoError(t, err, "%s n=%d crop=%v", file, n, crop)
+				assert.NotEmpty(t, buf)
+				if crop != vips.InterestingNone {
+					assert.Equal(t, 40, img.Width(), "%s n=%d crop=%v", file, n, crop)
+					assert.Equal(t, 30, img.PageHeight(), "%s n=%d crop=%v", file, n, crop)
+				}
+				img.Close()
+				contextDone(ctx)
+			}
+		}
+	}
+}
+
+func TestProcessSequentialAccess(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	paths := []string{
+		"-0x-0",
+		"filters:blur(3):round_corner(20)",
+		"fit-in/60x60",
+		"stretch/60x40",
+		"60x40",
+		"60x40/smart",
+		"60x40/top",
+		"60x40/bottom",
+		"-60x-40",
+		"60x0",
+		"0x40",
+		"60x40/filters:rotate(90)",
+		"fit-in/60x60/filters:rotate(270):fill(red)",
+		"60x40/smart/filters:blur(2):sharpen(2):round_corner(10)",
+		"60x40/filters:grayscale():format(png)",
+	}
+	for _, file := range sequentialAccessFiles {
+		for _, path := range paths {
+			blob := imagor.NewBlobFromFile(filepath.Join(testDataDir, file))
+			out, err := v.Process(context.Background(), blob, imagorpath.Parse(path+"/"+file), nil)
+			require.NoError(t, err, "%s/%s", path, file)
+			buf, err := out.ReadAll()
+			require.NoError(t, err, "%s/%s", path, file)
+			assert.NotEmpty(t, buf, "%s/%s", path, file)
+		}
+	}
+}
+
+func TestProcessSequentialAccessAutoRotate(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	for _, file := range []string{"gopher-exif-orientation-cw90.png", "gopher-landscape-exif-cw90.png"} {
+		img, err := vips.NewImageFromFile(filepath.Join(testDataDir, file), nil)
+		require.NoError(t, err)
+		require.NoError(t, img.Autorot(nil))
+		landscape := img.Width() > img.Height()
+		img.Close()
+
+		blob := imagor.NewBlobFromFile(filepath.Join(testDataDir, file))
+		out, err := v.Process(context.Background(), blob, imagorpath.Parse("fit-in/60x60/"+file), nil)
+		require.NoError(t, err, file)
+		buf, err := out.ReadAll()
+		require.NoError(t, err, file)
+		res, err := vips.NewImageFromBuffer(buf, nil)
+		require.NoError(t, err, file)
+		assert.Equal(t, landscape, res.Width() > res.Height(), file)
+		res.Close()
+	}
+}
+
+func TestCalcJpegShrink(t *testing.T) {
+	tests := []struct {
+		name          string
+		srcW, srcH    int
+		width, height int
+		crop          vips.Interesting
+		size          vips.Size
+		want          int
+	}{
+		{"fit-in factor 3.98", 2040, 1356, 512, 512, vips.InterestingNone, vips.SizeDown, 2},
+		{"fit-in limited by width", 2000, 1000, 400, 1000, vips.InterestingNone, vips.SizeDown, 4},
+		{"fit-in limited by height", 1000, 2000, 1000, 400, vips.InterestingNone, vips.SizeDown, 4},
+		{"width only", 4500, 3000, 500, 16383, vips.InterestingNone, vips.SizeDown, 4},
+		{"width only 16x", 8000, 3000, 500, 16383, vips.InterestingNone, vips.SizeDown, 8},
+		{"height only", 4000, 3000, 16383, 600, vips.InterestingNone, vips.SizeDown, 4},
+		{"fill keeps the smaller factor", 2000, 1000, 500, 500, vips.InterestingCentre, vips.SizeDown, 2},
+		{"smartcrop keeps the smaller factor", 2000, 1000, 200, 200, vips.InterestingAttention, vips.SizeBoth, 4},
+		{"force keeps the smaller factor", 2000, 1000, 1000, 100, vips.InterestingNone, vips.SizeForce, 2},
+		{"force below 2x on one axis", 2000, 1000, 100, 600, vips.InterestingNone, vips.SizeForce, 1},
+		{"upscale", 500, 500, 1000, 1000, vips.InterestingNone, vips.SizeBoth, 1},
+		{"size up never shrinks", 4000, 4000, 100, 100, vips.InterestingNone, vips.SizeUp, 1},
+		{"factor 1.99", 199, 199, 100, 100, vips.InterestingNone, vips.SizeDown, 1},
+		{"factor 2.0", 200, 200, 100, 100, vips.InterestingNone, vips.SizeDown, 2},
+		{"factor 3.98", 398, 398, 100, 100, vips.InterestingNone, vips.SizeDown, 2},
+		{"factor 4.0 keeps Lanczos headroom", 400, 400, 100, 100, vips.InterestingNone, vips.SizeDown, 2},
+		{"factor 4.49", 449, 449, 100, 100, vips.InterestingNone, vips.SizeDown, 2},
+		{"factor 4.5", 450, 450, 100, 100, vips.InterestingNone, vips.SizeDown, 4},
+		{"factor 8.0 keeps Lanczos headroom", 800, 800, 100, 100, vips.InterestingNone, vips.SizeDown, 4},
+		{"factor 10.2 keeps Lanczos headroom", 2040, 1356, 200, 200, vips.InterestingNone, vips.SizeDown, 4},
+		{"factor 15.99", 1599, 1599, 100, 100, vips.InterestingNone, vips.SizeDown, 4},
+		{"factor 16.0", 1600, 1600, 100, 100, vips.InterestingNone, vips.SizeDown, 8},
+		{"rotated portrait fill", 1263, 1900, 300, 300, vips.InterestingCentre, vips.SizeDown, 2},
+		{"rotated portrait width only", 1263, 1900, 300, 16383, vips.InterestingNone, vips.SizeDown, 2},
+		{"rotated portrait height only", 1263, 1900, 16383, 300, vips.InterestingNone, vips.SizeDown, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, calcJpegShrink(tt.srcW, tt.srcH, tt.width, tt.height, tt.crop, tt.size))
+		})
+	}
+}
+
+func TestNewThumbnailJpegShrink(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	plain := readTestData(t, "jpg-24bit-icc-adobe-rgb.jpg")
+	rotated := withOrientation(t, plain, 6)
+
+	tests := []struct {
+		name          string
+		buf           []byte
+		width, height int
+		crop          vips.Interesting
+		size          vips.Size
+		wantW, wantH  int
+	}{
+		{"2x fit-in", plain, 640, 640, vips.InterestingNone, vips.SizeDown, 640, 425},
+		{"4x fit-in", plain, 475, 475, vips.InterestingNone, vips.SizeDown, 475, 316},
+		{"4x fit-in 9.5x", plain, 200, 200, vips.InterestingNone, vips.SizeDown, 200, 133},
+		{"8x fit-in", plain, 100, 100, vips.InterestingNone, vips.SizeDown, 100, 66},
+		{"4x fill", plain, 300, 300, vips.InterestingCentre, vips.SizeDown, 300, 300},
+		{"4x smartcrop", plain, 300, 300, vips.InterestingAttention, vips.SizeDown, 300, 300},
+		{"2x stretch", plain, 900, 300, vips.InterestingNone, vips.SizeForce, 900, 300},
+		{"4x rotated fit-in", rotated, 400, 400, vips.InterestingNone, vips.SizeDown, 266, 400},
+		{"4x rotated fill", rotated, 300, 200, vips.InterestingCentre, vips.SizeDown, 300, 200},
+		{"4x rotated smartcrop", rotated, 200, 300, vips.InterestingAttention, vips.SizeDown, 200, 300},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := withContext(context.Background())
+			defer contextDone(ctx)
+			blob := imagor.NewBlobFromBytes(tt.buf)
+
+			img, err := v.NewThumbnail(ctx, blob, tt.width, tt.height, tt.crop, tt.size, 1, 1, 0)
+			require.NoError(t, err)
+			defer img.Close()
+			assert.Equal(t, tt.wantW, img.Width())
+			assert.Equal(t, tt.wantH, img.PageHeight())
+
+			ref, err := v.newThumbnailFromBlob(ctx, blob, tt.width, tt.height, tt.crop, tt.size,
+				&vips.LoadOptions{FailOn: vips.FailOnTruncated})
+			require.NoError(t, err)
+			defer ref.Close()
+			assert.Equal(t, ref.Width(), img.Width())
+			assert.Equal(t, ref.PageHeight(), img.PageHeight())
+			if tt.crop != vips.InterestingAttention {
+				assert.Less(t, meanAbsDiff(t, img, ref), 16.0)
+			}
+		})
+	}
+}
+
+func TestNewThumbnailJpegShrinkFitInSize(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	plain := readTestData(t, "jpg-24bit-icc-adobe-rgb.jpg")
+	rotated := withOrientation(t, plain, 6)
+	for _, src := range []struct {
+		buf        []byte
+		srcW, srcH int
+	}{{plain, 1900, 1263}, {rotated, 1263, 1900}} {
+		for target := 60; target <= 950; target += 19 {
+			for _, dims := range [][2]int{{target, target}, {target, 16383}, {16383, target}} {
+				ctx := withContext(context.Background())
+				blob := imagor.NewBlobFromBytes(src.buf)
+				img, err := v.NewThumbnail(ctx, blob, dims[0], dims[1], vips.InterestingNone, vips.SizeDown, 1, 1, 0)
+				require.NoError(t, err)
+				ref, err := v.newThumbnailFromBlob(ctx, blob, dims[0], dims[1], vips.InterestingNone, vips.SizeDown,
+					&vips.LoadOptions{FailOn: vips.FailOnTruncated})
+				require.NoError(t, err)
+
+				scale := min(float64(dims[0])/float64(src.srcW), float64(dims[1])/float64(src.srcH))
+				want := [2]int{int(math.Round(float64(src.srcW) * scale)), int(math.Round(float64(src.srcH) * scale))}
+				assert.Equal(t, want, [2]int{img.Width(), img.PageHeight()}, "target %v", dims)
+				if scale > 0.25 {
+					assert.Equal(t, [2]int{ref.Width(), ref.PageHeight()}, want, "target %v", dims)
+				} else {
+					assert.InDelta(t, ref.Width(), want[0], 1, "target %v", dims)
+					assert.InDelta(t, ref.PageHeight(), want[1], 1, "target %v", dims)
+				}
+				ref.Close()
+				img.Close()
+				contextDone(ctx)
+			}
+		}
+	}
+}
+
+func TestNewThumbnailJpegShrinkKeepsUltraHDR(t *testing.T) {
+	if !vips.HasOperation("uhdrload") {
+		t.Skip("libvips is built without libultrahdr")
+	}
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	buf := readTestData(t, "iphone-ultrahdr.jpg")
+	for _, crop := range []vips.Interesting{vips.InterestingNone, vips.InterestingCentre} {
+		ctx := withContext(context.Background())
+		blob := imagor.NewBlobFromBytes(buf)
+		img, err := v.NewThumbnail(ctx, blob, 1008, 756, crop, vips.SizeDown, 1, 1, 0)
+		require.NoError(t, err)
+		assert.Equal(t, vips.ImageTypeUhdr, img.Format())
+		assert.LessOrEqual(t, img.Width(), 1008)
+		assert.LessOrEqual(t, img.PageHeight(), 756)
+
+		gainmap, ok := img.Gainmap()
+		require.True(t, ok, "the thumbnail should keep its gain map")
+		assert.Less(t, gainmap.Width(), img.Width())
+		ref, err := v.newThumbnailFromBlob(ctx, blob, 1008, 756, crop, vips.SizeDown,
+			&vips.LoadOptions{FailOn: vips.FailOnTruncated})
+		require.NoError(t, err)
+		assert.Equal(t, ref.Width(), img.Width())
+		assert.Equal(t, ref.PageHeight(), img.PageHeight())
+		refGainmap, ok := ref.Gainmap()
+		require.True(t, ok)
+		assert.Equal(t, refGainmap.Width(), gainmap.Width())
+		assert.Equal(t, refGainmap.PageHeight(), gainmap.PageHeight())
+		assert.Zero(t, meanAbsDiff(t, img, ref))
+
+		refGainmap.Close()
+		ref.Close()
+		gainmap.Close()
+		img.Close()
+		contextDone(ctx)
+	}
+}
+
+func readTestData(t *testing.T, name string) []byte {
+	t.Helper()
+	buf, err := os.ReadFile(filepath.Join(testDataDir, name))
+	require.NoError(t, err)
+	return buf
+}
+
+func withOrientation(t *testing.T, buf []byte, orientation int) []byte {
+	t.Helper()
+	img, err := vips.NewImageFromBuffer(buf, nil)
+	require.NoError(t, err)
+	defer img.Close()
+	require.NoError(t, img.SetOrientation(orientation))
+	out, err := img.JpegsaveBuffer(nil)
+	require.NoError(t, err)
+	return out
+}
+
+func meanAbsDiff(t *testing.T, a, b *vips.Image) float64 {
+	t.Helper()
+	diff, err := a.Copy(nil)
+	require.NoError(t, err)
+	defer diff.Close()
+	require.NoError(t, diff.Subtract(b))
+	require.NoError(t, diff.Abs())
+	avg, err := diff.Avg()
+	require.NoError(t, err)
+	return avg
 }

@@ -6,12 +6,18 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cshum/vipsgen/vips"
+	"github.com/cshum/vipsgen/v2/vips818"
+	"github.com/kumparan/imagor/imagorpath"
 )
 
 // linearRGB applies linear RGB transformation to an image
 // Automatically handles alpha channel if present
 func linearRGB(img *vips.Image, a, b []float64) error {
+	if img.Bands() < 3 || img.Interpretation() != vips.InterpretationSrgb {
+		if err := img.Colourspace(vips.InterpretationSrgb, nil); err != nil {
+			return err
+		}
+	}
 	if img.HasAlpha() {
 		a = append(a, 1)
 		b = append(b, 0)
@@ -63,13 +69,11 @@ func parseTextWidth(arg string, canvasWidth int) int {
 	if arg == "" {
 		return 0
 	}
-	// full / f / full-N / f-N  (reuses fullDimRegex from overlay.go)
-	if m := fullDimRegex.FindStringSubmatch(arg); m != nil {
-		offset := 0
-		if m[2] != "" {
-			offset, _ = strconv.Atoi(m[2]) // already negative e.g. "-20"
+	// full / f / full-N / f-N  (reuses imagorpath.ResolveFullDim)
+	if resolved := imagorpath.ResolveFullDim(arg, canvasWidth); resolved != arg {
+		if n, err := strconv.Atoi(resolved); err == nil {
+			return n
 		}
-		return canvasWidth + offset
 	}
 	// percentage: e.g. 80p
 	if strings.HasSuffix(arg, "p") {
@@ -84,6 +88,19 @@ func parseTextWidth(arg string, canvasWidth int) int {
 	// plain integer pixels
 	v, _ := strconv.Atoi(arg)
 	return v
+}
+
+func angleDegrees(angle vips.Angle) float64 {
+	switch angle {
+	case vips.AngleD90:
+		return 90
+	case vips.AngleD180:
+		return 180
+	case vips.AngleD270:
+		return 270
+	default:
+		return 0
+	}
 }
 
 // getAngle converts an integer angle to vips.Angle enum

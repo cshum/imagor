@@ -20,11 +20,21 @@ const sidebars: SidebarsConfig = {
     {
       type: "category",
       label: "Storage",
+      collapsed: false,
+      link: {
+        type: "doc",
+        id: "storage",
+      },
       items: [
-        "storage",
         "storage-filesystem",
         "storage-s3",
         "storage-gcloud",
+        "loader-http",
+        {
+          type: "doc",
+          id: "storage-path-style",
+          label: "Path Style",
+        },
       ],
     },
     {
@@ -35,18 +45,37 @@ const sidebars: SidebarsConfig = {
     {
       type: "category",
       label: "Advanced",
+      link: {
+        type: "generated-index",
+        description:
+          "Advanced topics covering metadata, in-memory caching, color profiles, performance tuning, file upload, and build variants.",
+      },
       items: [
-        "color-image",
         "metadata-and-exif",
         "in-memory-cache",
-        "vips-performance",
+        "color-image",
+        "nested-path",
+        "benchmarks",
         "post-upload",
+        "mozjpeg-support",
+        "imagemagick-support",
       ],
     },
     {
       type: "category",
-      label: "imagor Variants",
-      items: ["mozjpeg-support", "imagemagick-support"],
+      label: "Plugins",
+      collapsed: false,
+      link: {
+        type: "generated-index",
+        description:
+          "Extend imagor with additional capabilities through plugins.",
+      },
+      items: ["imagorvideo", "imagorface"],
+    },
+    {
+      type: "doc",
+      id: "imagor-mcp",
+      label: "MCP",
     },
     {
       type: "doc",

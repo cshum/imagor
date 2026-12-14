@@ -4,10 +4,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/fsouza/fake-gcs-server/fakestorage"
 	"github.com/kumparan/imagor"
 	"github.com/kumparan/imagor/config"
 	"github.com/kumparan/imagor/storage/gcloudstorage"
-	"github.com/fsouza/fake-gcs-server/fakestorage"
 	"github.com/stretchr/testify/assert"
 )
 

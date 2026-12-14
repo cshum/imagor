@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/kumparan/imagor"
-	"github.com/cshum/vipsgen/vips"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -24,14 +24,16 @@ func TestWithOption(t *testing.T) {
 			WithMaxResolution(1666667),
 			WithMozJPEG(true),
 			WithAvifSpeed(9),
+			WithVectorDisableTargets(167772160),
+			WithStripColorProfile(true),
 			WithStripMetadata(true),
 			WithDebug(true),
 			WithMaxAnimationFrames(3),
 			WithDisableFilters("rgb", "fill, watermark"),
 			WithUnlimited(true),
 			WithForceBmpFallback(),
-			WithFilter("noop", func(ctx context.Context, img *vips.Image, load imagor.LoadFunc, args ...string) (err error) {
-				return nil
+			WithFilter("noop", func(ctx context.Context, img *vips.Image, load imagor.LoadFunc, args ...string) (processed bool, err error) {
+				return true, nil
 			}),
 			WithCacheSize(52428800),
 			WithCacheMaxWidth(3000),
@@ -49,9 +51,11 @@ func TestWithOption(t *testing.T) {
 		assert.Equal(t, 1666667, v.MaxResolution)
 		assert.Equal(t, 3, v.MaxAnimationFrames)
 		assert.Equal(t, true, v.MozJPEG)
+		assert.Equal(t, true, v.StripColorProfile)
 		assert.Equal(t, true, v.StripMetadata)
 		assert.Equal(t, true, v.Unlimited)
 		assert.Equal(t, 9, v.AvifSpeed)
+		assert.Equal(t, int64(167772160), v.VectorDisableTargets)
 		assert.Equal(t, []string{"rgb", "fill", "watermark"}, v.DisableFilters)
 		assert.NotNil(t, v.FallbackFunc)
 		assert.Equal(t, int64(52428800), v.CacheSize)
@@ -69,6 +73,7 @@ func TestWithOption(t *testing.T) {
 	t.Run("cache option defaults and guards", func(t *testing.T) {
 		// Defaults
 		v := NewProcessor()
+		assert.Equal(t, 8, v.AvifSpeed)
 		assert.Equal(t, int64(0), v.CacheSize)
 		assert.Equal(t, 2400, v.CacheMaxWidth)
 		assert.Equal(t, 2000, v.CacheMaxHeight)
@@ -87,5 +92,30 @@ func TestWithOption(t *testing.T) {
 		assert.Equal(t, 2000, v2.CacheMaxHeight) // unchanged default
 		assert.Equal(t, time.Duration(0), v2.CacheTTL)
 		assert.Equal(t, 400, v2.DetectorProbeSize) // unchanged default
+	})
+}
+
+func TestVipsConfig(t *testing.T) {
+	t.Run("vector enabled by default", func(t *testing.T) {
+		cfg := NewProcessor().vipsConfig()
+		assert.True(t, cfg.VectorEnabled)
+		assert.Equal(t, int64(0), cfg.VectorDisableTargets)
+	})
+	t.Run("vector disable targets passed through", func(t *testing.T) {
+		cfg := NewProcessor(
+			WithConcurrency(2),
+			WithMaxCacheFiles(10),
+			WithMaxCacheMem(501),
+			WithMaxCacheSize(500),
+			WithVectorDisableTargets(167772160),
+		).vipsConfig()
+		assert.Equal(t, &vips.Config{
+			MaxCacheFiles:        10,
+			MaxCacheMem:          501,
+			MaxCacheSize:         500,
+			ConcurrencyLevel:     2,
+			VectorEnabled:        true,
+			VectorDisableTargets: 167772160,
+		}, cfg)
 	})
 }

@@ -11,6 +11,8 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -417,7 +419,9 @@ func TestWithRaw(t *testing.T) {
 		http.MethodGet, "https://example.com/unsafe/filters:fill(red):raw()/gopher.png", nil))
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "foo", w.Body.String())
-	assert.Equal(t, "script-src 'none'", w.Header().Get("Content-Security-Policy"))
+	// raw() responses carry the full markup policy, not just script-src 'none':
+	// the latter does not stop CSS or image loads from an unsanitized document.
+	assert.Equal(t, SVGContentSecurityPolicy, w.Header().Get("Content-Security-Policy"))
 	assert.Equal(t, "bar", w.Header().Get("Content-Type"))
 }
 
@@ -616,6 +620,87 @@ func TestExpire(t *testing.T) {
 	assert.Equal(t, 410, w.Code)
 }
 
+func TestMaxAge(t *testing.T) {
+	loader := loaderFunc(func(r *http.Request, image string) (blob *Blob, err error) {
+		return NewBlobFromBytes([]byte("ok")), nil
+	})
+	newApp := func() *Imagor {
+		return New(
+			WithLogger(zap.NewExample()),
+			WithCacheHeaderSWR(time.Second*169),
+			WithCacheHeaderTTL(time.Second*169),
+			WithLoaders(loader),
+			WithResultStorages(saverFunc(func(ctx context.Context, image string, blob *Blob) error {
+				assert.NotContains(t, image, "max_age")
+				return nil
+			})),
+			WithUnsafe(true))
+	}
+	do := func(t *testing.T, filters string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		newApp().ServeHTTP(w, httptest.NewRequest(
+			http.MethodGet,
+			fmt.Sprintf("https://example.com/unsafe/filters:%s/foo.jpg", filters), nil))
+		require.Equal(t, 200, w.Code)
+		return w
+	}
+
+	t.Run("shortens ttl below configured default", func(t *testing.T) {
+		w := do(t, "max_age(60):foo(bar)")
+		assert.Equal(t, "public, s-maxage=60, max-age=60, no-transform", w.Header().Get("Cache-Control"))
+	})
+	t.Run("raises ttl above configured default", func(t *testing.T) {
+		w := do(t, "max_age(300):foo(bar)")
+		assert.Equal(t,
+			"public, s-maxage=300, max-age=300, no-transform, stale-while-revalidate=169",
+			w.Header().Get("Cache-Control"))
+	})
+	t.Run("zero disables caching", func(t *testing.T) {
+		w := do(t, "max_age(0):foo(bar)")
+		assert.NotEmpty(t, w.Header().Get("Expires"))
+		assert.Equal(t, "private, no-cache, no-store, must-revalidate", w.Header().Get("Cache-Control"))
+	})
+	t.Run("negative value is ignored", func(t *testing.T) {
+		w := do(t, "max_age(-5):foo(bar)")
+		assert.Equal(t, "public, s-maxage=169, max-age=169, no-transform", w.Header().Get("Cache-Control"))
+	})
+	t.Run("non numeric value is ignored", func(t *testing.T) {
+		w := do(t, "max_age(abc):foo(bar)")
+		assert.Equal(t, "public, s-maxage=169, max-age=169, no-transform", w.Header().Get("Cache-Control"))
+	})
+
+	// expire is a unix milliseconds timestamp, max_age is a duration in seconds.
+	// Both set the response ttl, the most restrictive one wins.
+	t.Run("expire shorter than max_age wins", func(t *testing.T) {
+		now := time.Now()
+		time.Sleep(time.Millisecond)
+		w := do(t, fmt.Sprintf("expire(%d):max_age(60)", now.Add(time.Second).UnixMilli()))
+		assert.Equal(t, "private, max-age=1, no-transform", w.Header().Get("Cache-Control"))
+	})
+	t.Run("max_age shorter than expire wins", func(t *testing.T) {
+		now := time.Now()
+		time.Sleep(time.Millisecond)
+		w := do(t, fmt.Sprintf("max_age(1):expire(%d)", now.Add(time.Second*170).UnixMilli()))
+		assert.Equal(t, "private, max-age=1, no-transform", w.Header().Get("Cache-Control"))
+	})
+	t.Run("shortest of repeated expire wins", func(t *testing.T) {
+		now := time.Now()
+		time.Sleep(time.Millisecond)
+		w := do(t, fmt.Sprintf("expire(%d):expire(%d)",
+			now.Add(time.Second).UnixMilli(), now.Add(time.Second*2).UnixMilli()))
+		assert.Equal(t, "private, max-age=1, no-transform", w.Header().Get("Cache-Control"))
+	})
+	t.Run("expire caps max_age above configured default", func(t *testing.T) {
+		now := time.Now()
+		time.Sleep(time.Millisecond)
+		w := do(t, fmt.Sprintf("max_age(300):expire(%d)", now.Add(time.Second*170).UnixMilli()))
+		assert.Equal(t,
+			"private, max-age=170, no-transform, stale-while-revalidate=169",
+			w.Header().Get("Cache-Control"))
+	})
+}
+
 func TestVersion(t *testing.T) {
 	app := New(
 		WithDebug(true),
@@ -718,15 +803,23 @@ func newMapStore() *mapStore {
 }
 
 func (s *mapStore) Get(r *http.Request, image string) (*Blob, error) {
-	s.l.RLock()
-	defer s.l.RUnlock()
+	s.l.Lock()
+	defer s.l.Unlock()
 	buf, ok := s.Map[image]
 	if !ok {
 		return nil, ErrNotFound
 	}
-	buf.Stat, _ = s.Stat(r.Context(), image)
 	s.LoadCnt[image] = s.LoadCnt[image] + 1
-	return buf, nil
+	blob := *buf
+	if t, ok := s.ModTime[image]; ok {
+		blob.Stat = &Stat{
+			ModifiedTime: t,
+			Size:         buf.Size(),
+		}
+	} else {
+		blob.Stat = nil
+	}
+	return &blob, nil
 }
 
 func (s *mapStore) Put(ctx context.Context, image string, blob *Blob) error {
@@ -762,6 +855,54 @@ func (s *mapStore) Stat(ctx context.Context, image string) (*Stat, error) {
 		ModifiedTime: t,
 		Size:         b.Size(),
 	}, nil
+}
+
+func (s *mapStore) loadCount(image string) int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return s.LoadCnt[image]
+}
+
+func (s *mapStore) saveCount(image string) int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return s.SaveCnt[image]
+}
+
+func (s *mapStore) delCount(image string) int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return s.DelCnt[image]
+}
+
+func (s *mapStore) loadCountLen() int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return len(s.LoadCnt)
+}
+
+func (s *mapStore) saveCountLen() int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return len(s.SaveCnt)
+}
+
+func (s *mapStore) delCountLen() int {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return len(s.DelCnt)
+}
+
+func (s *mapStore) getBlob(image string) *Blob {
+	s.l.RLock()
+	defer s.l.RUnlock()
+	return s.Map[image]
+}
+
+func (s *mapStore) setModTime(image string, t time.Time) {
+	s.l.Lock()
+	defer s.l.Unlock()
+	s.ModTime[image] = t
 }
 
 func TestWithLoadersStoragesProcessors(t *testing.T) {
@@ -893,8 +1034,9 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			assert.Equal(t, 200, w.Code)
 			assert.Equal(t, "pong", w.Body.String())
 			time.Sleep(time.Millisecond * 10) // make sure storage reached
-			require.NotNil(t, store.Map["ping"])
-			buf, err := store.Map["ping"].ReadAll()
+			blob := store.getBlob("ping")
+			require.NotNil(t, blob)
+			buf, err := blob.ReadAll()
 			require.NoError(t, err)
 			assert.Equal(t, "pong", string(buf))
 		})
@@ -913,7 +1055,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, 404, w.Code)
 			assert.Equal(t, jsonStr(ErrNotFound), w.Body.String())
-			assert.Nil(t, store.Map["empty"])
+			assert.Nil(t, store.getBlob("empty"))
 		})
 		t.Run(fmt.Sprintf("not found on pass %d", i), func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -930,7 +1072,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, 500, w.Code)
 			assert.Equal(t, jsonStr(NewError("unexpected error", 500)), w.Body.String())
-			assert.Nil(t, store.Map["boom"])
+			assert.Nil(t, store.getBlob("boom"))
 		})
 		t.Run(fmt.Sprintf("error with value %d", i), func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -939,7 +1081,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, 500, w.Code)
 			assert.Equal(t, jsonStr(NewError("error with value", 500)), w.Body.String())
-			assert.Nil(t, store.Map["dood"])
+			assert.Nil(t, store.getBlob("dood"))
 		})
 		t.Run(fmt.Sprintf("processor error return original %d", i), func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -948,7 +1090,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, ErrUnsupportedFormat.Code, w.Code)
 			assert.Equal(t, jsonStr(ErrUnsupportedFormat), w.Body.String())
-			assert.Nil(t, store.Map["poop"])
+			assert.Nil(t, store.getBlob("poop"))
 		})
 		t.Run(fmt.Sprintf("processor error return last error %d", i), func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -957,7 +1099,7 @@ func TestWithLoadersStoragesProcessors(t *testing.T) {
 			time.Sleep(time.Millisecond * 10)
 			assert.Equal(t, ErrInternal.Code, w.Code)
 			assert.Equal(t, jsonStr(ErrInternal), w.Body.String())
-			assert.Nil(t, store.Map["bond"])
+			assert.Nil(t, store.getBlob("bond"))
 		})
 	}
 }
@@ -1088,12 +1230,12 @@ func TestWithResultStorageHasher(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "foo", w.Body.String())
 
-	assert.Equal(t, 0, store.LoadCnt["foo"])
-	assert.Equal(t, 1, store.SaveCnt["foo"])
-	assert.Equal(t, 1, resultStore.LoadCnt["prefix:foo"])
-	assert.Equal(t, 1, resultStore.SaveCnt["prefix:foo"])
-	assert.Equal(t, 1, len(resultStore.LoadCnt))
-	assert.Equal(t, 1, len(resultStore.SaveCnt))
+	assert.Equal(t, 0, store.loadCount("foo"))
+	assert.Equal(t, 1, store.saveCount("foo"))
+	assert.Equal(t, 1, resultStore.loadCount("prefix:foo"))
+	assert.Equal(t, 1, resultStore.saveCount("prefix:foo"))
+	assert.Equal(t, 1, resultStore.loadCountLen())
+	assert.Equal(t, 1, resultStore.saveCountLen())
 
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, httptest.NewRequest(
@@ -1109,10 +1251,10 @@ func TestWithResultStorageHasher(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "bar", w.Body.String())
 
-	assert.Equal(t, 1, store.LoadCnt["bar"])
-	assert.Equal(t, 1, store.SaveCnt["bar"])
-	assert.Equal(t, 1, len(resultStore.LoadCnt))
-	assert.Equal(t, 1, len(resultStore.SaveCnt))
+	assert.Equal(t, 1, store.loadCount("bar"))
+	assert.Equal(t, 1, store.saveCount("bar"))
+	assert.Equal(t, 1, resultStore.loadCountLen())
+	assert.Equal(t, 1, resultStore.saveCountLen())
 
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, httptest.NewRequest(
@@ -1128,10 +1270,10 @@ func TestWithResultStorageHasher(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "hi", w.Body.String())
 
-	assert.Equal(t, 1, store.LoadCnt["hi"])
-	assert.Equal(t, 1, store.SaveCnt["hi"])
-	assert.Equal(t, 1, len(resultStore.LoadCnt))
-	assert.Equal(t, 1, len(resultStore.SaveCnt))
+	assert.Equal(t, 1, store.loadCount("hi"))
+	assert.Equal(t, 1, store.saveCount("hi"))
+	assert.Equal(t, 1, resultStore.loadCountLen())
+	assert.Equal(t, 1, resultStore.saveCountLen())
 }
 
 func TestWithStorageHasher(t *testing.T) {
@@ -1173,8 +1315,8 @@ func TestWithStorageHasher(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "foo", w.Body.String())
 
-	assert.Equal(t, 1, store.LoadCnt["storage:foo"])
-	assert.Equal(t, 1, store.SaveCnt["storage:foo"])
+	assert.Equal(t, 1, store.loadCount("storage:foo"))
+	assert.Equal(t, 1, store.saveCount("storage:foo"))
 
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, httptest.NewRequest(
@@ -1197,14 +1339,14 @@ func TestWithStorageHasher(t *testing.T) {
 	assert.Equal(t, 500, w.Code)
 	assert.Equal(t, jsonStr(ErrInternal), w.Body.String())
 
-	assert.Equal(t, 0, store.LoadCnt["storage:bar"])
-	assert.Equal(t, 0, store.SaveCnt["storage:bar"])
-	assert.Equal(t, 1, len(store.LoadCnt))
-	assert.Equal(t, 2, len(store.SaveCnt))
-	assert.Equal(t, 1, len(store.DelCnt))
+	assert.Equal(t, 0, store.loadCount("storage:bar"))
+	assert.Equal(t, 0, store.saveCount("storage:bar"))
+	assert.Equal(t, 1, store.loadCountLen())
+	assert.Equal(t, 2, store.saveCountLen())
+	assert.Equal(t, 1, store.delCountLen())
 	assert.Equal(t, 1, loadCnt["foo"], 1)
 	assert.Equal(t, 2, loadCnt["bar"], 2)
-	assert.Equal(t, 1, store.DelCnt["storage:err"])
+	assert.Equal(t, 1, store.delCount("storage:err"))
 }
 
 func TestClientCancel(t *testing.T) {
@@ -1296,6 +1438,125 @@ func TestWithProcessConcurrency(t *testing.T) {
 	assert.Equal(t, 4, result[429])
 }
 
+func TestSkipStorage(t *testing.T) {
+	app := New(WithStorageSkipPrefixes("museado", "/nara/", "", "  ", "s3://bucket"))
+	assert.True(t, app.skipStorage("museado"))
+	assert.True(t, app.skipStorage("/museado"))
+	assert.True(t, app.skipStorage("museado/a.jpg"))
+	assert.True(t, app.skipStorage("museado/a/b.jpg"))
+	assert.False(t, app.skipStorage("museado2/a.jpg"))
+	assert.True(t, app.skipStorage("nara/a.jpg"))
+	assert.True(t, app.skipStorage("s3://bucket/a.jpg"))
+	assert.False(t, app.skipStorage("other/a.jpg"))
+	assert.False(t, New().skipStorage("museado/a.jpg"))
+}
+
+func TestWithStorageSkipPrefixes(t *testing.T) {
+	store := newMapStore()
+	resultStore := newMapStore()
+	app := New(
+		WithStorages(store),
+		WithResultStorages(resultStore),
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlobFromBytes([]byte(image)), nil
+		})),
+		WithUnsafe(true),
+		WithStorageSkipPrefixes("museado/"),
+	)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/100x100/museado/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, "museado/a.jpg", w.Body.String())
+	assert.Equal(t, 0, store.saveCount("museado/a.jpg"), "skipped source must not be saved")
+	assert.Equal(t, 1, resultStore.saveCount("100x100/museado/a.jpg"), "result storage still saves")
+
+	// A skipped source must not be re-read from storage once a result is cached.
+	w = httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/100x100/museado/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 1, resultStore.loadCount("100x100/museado/a.jpg"))
+	assert.Equal(t, 0, store.loadCountLen())
+
+	// Images outside the prefixes keep the default copy behaviour.
+	w = httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/100x100/other/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 1, store.saveCount("other/a.jpg"))
+}
+
+func TestWithStorageSkipPrefixesDisablesFanout(t *testing.T) {
+	store := newMapStore()
+	app := New(
+		WithStorages(store),
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("source")), nil
+		})),
+		WithProcessors(processorFunc(func(
+			ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc,
+		) (*Blob, error) {
+			assert.False(t, blob.fanout, "no concurrent save, so no fanout buffering")
+			return NewBlobFromBytes([]byte("out")), nil
+		})),
+		WithUnsafe(true),
+		WithStorageSkipPrefixes("museado/"),
+	)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/museado/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, 0, store.saveCount("museado/a.jpg"))
+}
+
+func TestWithStorageSkipPrefixesIgnoresStoredCopy(t *testing.T) {
+	store := newMapStore()
+	require.NoError(t, store.Put(context.Background(), "museado/a.jpg", NewBlobFromBytes([]byte("stored"))))
+	app := New(
+		WithStorages(store),
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("origin")), nil
+		})),
+		WithUnsafe(true),
+		WithStorageSkipPrefixes("museado/"),
+	)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/museado/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, "origin", w.Body.String())
+	assert.Equal(t, 0, store.loadCount("museado/a.jpg"), "Storage must not be read for skipped prefixes")
+}
+
+func TestWithStorageSkipPrefixesDigestPathStyle(t *testing.T) {
+	store := newMapStore()
+	app := New(
+		WithStorages(store),
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlobFromBytes([]byte(image)), nil
+		})),
+		WithUnsafe(true),
+		WithStoragePathStyle(imagorpath.DigestStorageHasher),
+		WithStorageSkipPrefixes("museado/"),
+	)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/museado/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, 0, store.saveCountLen(), "skipped source must not be saved under any digest key")
+
+	w = httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(
+		http.MethodGet, "https://example.com/unsafe/other/a.jpg", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 1, store.saveCount(imagorpath.DigestStorageHasher.Hash("other/a.jpg")))
+}
+
 func TestWithModifiedTimeCheck(t *testing.T) {
 	store := newMapStore()
 	resultStore := newMapStore()
@@ -1315,10 +1576,10 @@ func TestWithModifiedTimeCheck(t *testing.T) {
 	time.Sleep(time.Millisecond * 10) // make sure storage reached
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "foo", w.Body.String())
-	assert.Equal(t, 0, store.LoadCnt["foo"])
-	assert.Equal(t, 1, store.SaveCnt["foo"])
-	assert.Equal(t, 0, resultStore.LoadCnt["foo"])
-	assert.Equal(t, 1, resultStore.SaveCnt["foo"])
+	assert.Equal(t, 0, store.loadCount("foo"))
+	assert.Equal(t, 1, store.saveCount("foo"))
+	assert.Equal(t, 0, resultStore.loadCount("foo"))
+	assert.Equal(t, 1, resultStore.saveCount("foo"))
 
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, httptest.NewRequest(
@@ -1326,23 +1587,23 @@ func TestWithModifiedTimeCheck(t *testing.T) {
 	time.Sleep(time.Millisecond * 10) // make sure storage reached
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "foo", w.Body.String())
-	assert.Equal(t, 0, store.LoadCnt["foo"])
-	assert.Equal(t, 1, store.SaveCnt["foo"])
-	assert.Equal(t, 1, resultStore.LoadCnt["foo"])
-	assert.Equal(t, 1, resultStore.SaveCnt["foo"])
+	assert.Equal(t, 0, store.loadCount("foo"))
+	assert.Equal(t, 1, store.saveCount("foo"))
+	assert.Equal(t, 1, resultStore.loadCount("foo"))
+	assert.Equal(t, 1, resultStore.saveCount("foo"))
 
 	clock = clock.Add(1)
-	store.ModTime["foo"] = clock
+	store.setModTime("foo", clock)
 
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, httptest.NewRequest(
 		http.MethodGet, "https://example.com/unsafe/foo", nil))
 	time.Sleep(time.Millisecond * 10) // make sure storage reached
 	assert.Equal(t, 200, w.Code)
-	assert.Equal(t, 1, store.LoadCnt["foo"])
-	assert.Equal(t, 1, store.SaveCnt["foo"])
-	assert.Equal(t, 2, resultStore.LoadCnt["foo"])
-	assert.Equal(t, 2, resultStore.SaveCnt["foo"])
+	assert.Equal(t, 1, store.loadCount("foo"))
+	assert.Equal(t, 1, store.saveCount("foo"))
+	assert.Equal(t, 2, resultStore.loadCount("foo"))
+	assert.Equal(t, 2, resultStore.saveCount("foo"))
 }
 
 func TestWithSameStore(t *testing.T) {
@@ -1373,8 +1634,8 @@ func TestWithSameStore(t *testing.T) {
 			assert.Equal(t, "boop", w.Body.String())
 			time.Sleep(time.Millisecond * 10) // make sure storage reached
 		}
-		assert.Equal(t, n-1, store.LoadCnt["beep"])
-		assert.Equal(t, 1, store.SaveCnt["beep"])
+		assert.Equal(t, n-1, store.loadCount("beep"))
+		assert.Equal(t, 1, store.saveCount("beep"))
 	})
 }
 
@@ -1453,6 +1714,21 @@ func TestAutoWebP(t *testing.T) {
 		r.Header.Set("Accept", "image/apng,image/svg+xml,image/*,*/*;q=0.8")
 		app.ServeHTTP(w, r)
 		assert.Equal(t, 200, w.Code)
+		// Source format was selected by looking at Accept: the response still varies
+		// on it, otherwise a shared cache would reuse this for WebP-capable clients.
+		assert.Equal(t, "Accept", w.Header().Get("Vary"))
+		assert.Equal(t, w.Body.String(), "abc.png")
+	})
+	t.Run("no auto no vary", func(t *testing.T) {
+		app := factory(false)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		// Auto format off: Accept is never looked at, so no Vary.
+		assert.Empty(t, w.Header().Get("Vary"))
 		assert.Equal(t, w.Body.String(), "abc.png")
 	})
 	t.Run("explicit format no auto", func(t *testing.T) {
@@ -1627,11 +1903,70 @@ func TestAutoJPEG(t *testing.T) {
 	})
 }
 
-func TestAutoFormatPrecedence(t *testing.T) {
-	factory := func(autoAVIF, autoWebP, autoJPEG bool) *Imagor {
+func TestAutoJXL(t *testing.T) {
+	factory := func(isAuto bool) *Imagor {
 		return New(
 			WithDebug(true),
 			WithUnsafe(true),
+			WithAutoJXL(isAuto),
+			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+				return NewBlobFromBytes([]byte("foo")), nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return NewBlobFromBytes([]byte(p.Path)), nil
+			})),
+			WithDebug(true))
+	}
+
+	t.Run("supported auto img tag not enabled", func(t *testing.T) {
+		app := factory(false)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/webp,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, w.Body.String(), "abc.png")
+	})
+	t.Run("supported auto img tag", func(t *testing.T) {
+		app := factory(true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/webp,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "Accept", w.Header().Get("Vary"))
+		assert.Equal(t, w.Body.String(), "filters:format(jxl)/abc.png")
+	})
+	t.Run("jxl not accepted", func(t *testing.T) {
+		app := factory(true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, w.Body.String(), "abc.png")
+	})
+	t.Run("explicit format no auto", func(t *testing.T) {
+		app := factory(true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/filters:format(jpg)/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/webp,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, w.Body.String(), "filters:format(jpg)/abc.png")
+	})
+}
+
+func TestAutoFormatPrecedence(t *testing.T) {
+	factory := func(autoJXL, autoAVIF, autoWebP, autoJPEG bool) *Imagor {
+		return New(
+			WithDebug(true),
+			WithUnsafe(true),
+			WithAutoJXL(autoJXL),
 			WithAutoAVIF(autoAVIF),
 			WithAutoWebP(autoWebP),
 			WithAutoJPEG(autoJPEG),
@@ -1644,8 +1979,53 @@ func TestAutoFormatPrecedence(t *testing.T) {
 			WithDebug(true))
 	}
 
-	t.Run("AVIF takes precedence over WebP and JPEG", func(t *testing.T) {
-		app := factory(true, true, true)
+	t.Run("JXL takes precedence over AVIF, WebP and JPEG", func(t *testing.T) {
+		app := factory(true, true, true, true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/webp,image/jpeg,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "Accept", w.Header().Get("Vary"))
+		assert.Equal(t, "filters:format(jxl):fallback_format(webp)/abc.png", w.Body.String())
+	})
+
+	t.Run("JXL falls back to AVIF when WebP not accepted", func(t *testing.T) {
+		app := factory(true, true, true, true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "filters:format(jxl):fallback_format(avif)/abc.png", w.Body.String())
+	})
+
+	t.Run("JXL falls back to WebP when AVIF disabled", func(t *testing.T) {
+		app := factory(true, false, true, true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl,image/avif,image/webp,image/jpeg,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "filters:format(jxl):fallback_format(webp)/abc.png", w.Body.String())
+	})
+
+	t.Run("JXL without a fallback when only JXL accepted", func(t *testing.T) {
+		app := factory(true, true, true, true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/jxl")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "filters:format(jxl)/abc.png", w.Body.String())
+	})
+
+	t.Run("JXL enabled but not accepted falls through to AVIF", func(t *testing.T) {
+		app := factory(true, true, true, true)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
@@ -1653,11 +2033,23 @@ func TestAutoFormatPrecedence(t *testing.T) {
 		app.ServeHTTP(w, r)
 		assert.Equal(t, 200, w.Code)
 		assert.Equal(t, "Accept", w.Header().Get("Vary"))
-		assert.Equal(t, "filters:format(avif)/abc.png", w.Body.String())
+		assert.Equal(t, "filters:format(avif):fallback_format(webp)/abc.png", w.Body.String())
+	})
+
+	t.Run("AVIF takes precedence over WebP and JPEG", func(t *testing.T) {
+		app := factory(false, true, true, true)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
+		r.Header.Set("Accept", "image/avif,image/webp,image/jpeg,image/*,*/*;q=0.8")
+		app.ServeHTTP(w, r)
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, "Accept", w.Header().Get("Vary"))
+		assert.Equal(t, "filters:format(avif):fallback_format(webp)/abc.png", w.Body.String())
 	})
 
 	t.Run("WebP takes precedence over JPEG when AVIF not supported", func(t *testing.T) {
-		app := factory(true, true, true)
+		app := factory(false, true, true, true)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
@@ -1669,7 +2061,7 @@ func TestAutoFormatPrecedence(t *testing.T) {
 	})
 
 	t.Run("JPEG fallback when AVIF and WebP not supported", func(t *testing.T) {
-		app := factory(true, true, true)
+		app := factory(false, true, true, true)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
@@ -1681,7 +2073,7 @@ func TestAutoFormatPrecedence(t *testing.T) {
 	})
 
 	t.Run("JPEG only when AVIF and WebP disabled", func(t *testing.T) {
-		app := factory(false, false, true)
+		app := factory(false, false, false, true)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
@@ -1693,7 +2085,7 @@ func TestAutoFormatPrecedence(t *testing.T) {
 	})
 
 	t.Run("no auto format when none supported and JPEG fallback disabled", func(t *testing.T) {
-		app := factory(true, true, false)
+		app := factory(false, true, true, false)
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/abc.png", nil)
@@ -1879,6 +2271,42 @@ func (f saverFunc) Put(ctx context.Context, image string, blob *Blob) error {
 	return f(ctx, image, blob)
 }
 
+type countingReaderStorage struct {
+	reads int
+	mu    sync.Mutex
+}
+
+func (s *countingReaderStorage) Get(r *http.Request, image string) (*Blob, error) {
+	return nil, ErrNotFound
+}
+
+func (s *countingReaderStorage) Stat(ctx context.Context, image string) (*Stat, error) {
+	return nil, ErrNotFound
+}
+
+func (s *countingReaderStorage) Delete(ctx context.Context, image string) error {
+	return nil
+}
+
+func (s *countingReaderStorage) Put(ctx context.Context, image string, blob *Blob) error {
+	r, _, err := blob.NewReader()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	_, err = io.ReadAll(r)
+	s.mu.Lock()
+	s.reads++
+	s.mu.Unlock()
+	return err
+}
+
+func (s *countingReaderStorage) Reads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
 // loaderWithStat implements both Loader and Stater interfaces for testing
 type loaderWithStat struct {
 	data      map[string]*Blob
@@ -1886,6 +2314,211 @@ type loaderWithStat struct {
 	statErr   error
 	statCalls int
 	mu        sync.Mutex
+}
+
+func TestBlobFanoutIsDisabledWithoutSourceStorage(t *testing.T) {
+	data := []byte("jpeg-data-like-source")
+	var calls int
+	app := New(
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlob(func() (io.ReadCloser, int64, error) {
+				calls++
+				return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+			}), nil
+		})),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.False(t, blob.fanout)
+			buf, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf)
+			return NewBlobFromBytes(buf), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 1, calls, "single-consumer path should reuse the sniffed source without fanout")
+}
+
+func TestBlobFanoutStaysEnabledForConcurrentSourceSave(t *testing.T) {
+	data := []byte("shared-source-data")
+	var calls int
+	storage := &countingReaderStorage{}
+	app := New(
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlob(func() (io.ReadCloser, int64, error) {
+				calls++
+				return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+			}), nil
+		})),
+		WithStorages(storage),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.True(t, blob.fanout)
+			buf, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf)
+			return NewBlobFromBytes(buf), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 1, calls, "concurrent save path should still share one source stream")
+	assert.Equal(t, 1, storage.Reads())
+}
+
+func TestBlobFanoutWithReadSeekerStaysSingleOpenForConcurrentSourceSave(t *testing.T) {
+	data := bytes.Repeat([]byte("shared-readseeker-source-data"), 8)
+	var calls int
+	storage := &countingReaderStorage{}
+	app := New(
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlob(func() (io.ReadCloser, int64, error) {
+				calls++
+				return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+			}), nil
+		})),
+		WithStorages(storage),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.True(t, blob.fanout)
+
+			rs, size, err := blob.NewReadSeeker()
+			require.NoError(t, err)
+			defer rs.Close()
+			assert.Equal(t, int64(len(data)), size)
+
+			head := make([]byte, 15)
+			n, err := rs.Read(head)
+			require.NoError(t, err)
+			assert.Equal(t, data[:n], head[:n])
+
+			_, err = rs.Seek(0, io.SeekStart)
+			require.NoError(t, err)
+
+			buf, err := io.ReadAll(rs)
+			require.NoError(t, err)
+			assert.Equal(t, data, buf)
+
+			return NewBlobFromBytes(buf), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+	time.Sleep(10 * time.Millisecond)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 1, calls, "concurrent save with NewReadSeeker should still share one source stream")
+	assert.Equal(t, 1, storage.Reads())
+}
+
+func TestBlobFanoutCanBeEnabledAfterLoaderPreInit(t *testing.T) {
+	data := []byte("late-fanout-source-data")
+	var calls int
+	storage := &countingReaderStorage{}
+	app := New(
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			blob := NewBlob(func() (io.ReadCloser, int64, error) {
+				calls++
+				return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+			})
+			_ = blob.ContentType()
+			return blob, nil
+		})),
+		WithStorages(storage),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.True(t, blob.fanout)
+			buf, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf)
+			return NewBlobFromBytes(buf), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 1, calls, "late fanout should still share one source stream after pre-init")
+	assert.Equal(t, 1, storage.Reads())
+}
+
+func TestBlobFanoutCanBeEnabledAfterSeekableLoaderPreInit(t *testing.T) {
+	data := []byte("late-fanout-seekable-source-data")
+	var calls int
+	storage := &countingReaderStorage{}
+	app := New(
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			blob := NewBlob(func() (io.ReadCloser, int64, error) {
+				calls++
+				return &readSeekNopCloser{ReadSeeker: bytes.NewReader(data)}, int64(len(data)), nil
+			})
+			_ = blob.ContentType()
+			return blob, nil
+		})),
+		WithStorages(storage),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.True(t, blob.fanout)
+			buf, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf)
+			return NewBlobFromBytes(buf), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+	time.Sleep(time.Millisecond * 10)
+	assert.Equal(t, 200, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 1, calls, "late fanout should rewind and share the seekable source after pre-init")
+	assert.Equal(t, 1, storage.Reads())
+}
+
+func TestBlobStorageHitStaysNonFanoutAndSupportsRepeatedReads(t *testing.T) {
+	data := []byte("storage-hit-data")
+	var calls int
+	store := newMapStore()
+	store.Map["test"] = NewBlob(func() (io.ReadCloser, int64, error) {
+		calls++
+		return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
+	})
+
+	app := New(
+		WithStorages(store),
+		WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+			assert.False(t, blob.fanout)
+
+			buf1, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf1)
+
+			buf2, err := blob.ReadAll()
+			require.NoError(t, err)
+			assert.Equal(t, data, buf2)
+
+			return NewBlobFromBytes(buf2), nil
+		})),
+		WithUnsafe(true),
+	)
+
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.com/unsafe/test", nil))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, string(data), w.Body.String())
+	assert.Equal(t, 2, calls, "storage-hit path should reuse the sniffed source once and reopen only for later reads")
 }
 
 func newLoaderWithStat() *loaderWithStat {
@@ -1990,7 +2623,7 @@ func TestWithModifiedTimeCheckLoaderStatFallback(t *testing.T) {
 	time.Sleep(time.Millisecond * 10)
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "test content", w.Body.String())
-	assert.Equal(t, 1, resultStore.SaveCnt["test-image"])
+	assert.Equal(t, 1, resultStore.saveCount("test-image"))
 }
 
 func TestWithModifiedTimeCheckLoaderNoStater(t *testing.T) {
@@ -2025,7 +2658,7 @@ func TestWithModifiedTimeCheckLoaderNoStater(t *testing.T) {
 	time.Sleep(time.Millisecond * 10)
 	assert.Equal(t, 200, w.Code)
 	assert.Equal(t, "test content", w.Body.String())
-	assert.Equal(t, 1, resultStore.SaveCnt["test-image"])
+	assert.Equal(t, 1, resultStore.saveCount("test-image"))
 }
 
 func TestColorImagePath(t *testing.T) {
@@ -2092,7 +2725,7 @@ func TestColorImagePath(t *testing.T) {
 			http.MethodGet, "https://example.com/unsafe/50x50/color:blue", nil))
 		time.Sleep(time.Millisecond * 10)
 		assert.Equal(t, 200, w.Code)
-		assert.Equal(t, 0, store.SaveCnt["color:blue"], "should not save color image to storage")
+		assert.Equal(t, 0, store.saveCount("color:blue"), "should not save color image to storage")
 	})
 
 	t.Run("color transparent", func(t *testing.T) {
@@ -2517,112 +3150,73 @@ func (s *slowPutStorage) Put(ctx context.Context, image string, blob *Blob) erro
 	return s.mapStore.Put(ctx, image, blob)
 }
 
-func TestResultStorageCleanupOnFailure(t *testing.T) {
-	t.Run("cleanup on result storage save failure", func(t *testing.T) {
+func TestResultStorageSaveFailure(t *testing.T) {
+	t.Run("a failed save keeps what is already stored", func(t *testing.T) {
 		resultStore := newFailingStorage()
-		resultStore.SetFailOnPut(true) // Make it fail
-
-		app := New(
-			WithDebug(true),
-			WithLogger(zap.NewExample()),
-			WithUnsafe(true),
-			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
-				return NewBlobFromBytes([]byte("test content")), nil
-			})),
-			WithResultStorages(resultStore),
-		)
-
-		w := httptest.NewRecorder()
-		app.ServeHTTP(w, httptest.NewRequest(
-			http.MethodGet, "https://example.com/unsafe/test-image", nil))
-		time.Sleep(time.Millisecond * 20) // Wait for async save to complete
-
-		assert.Equal(t, 200, w.Code) // Request should still succeed
-		assert.Equal(t, "test content", w.Body.String())
-
-		// Verify Put was called
-		assert.Equal(t, 1, resultStore.GetPutCalls())
-
-		// Verify Delete was called for cleanup
-		assert.Equal(t, 1, resultStore.DelCnt["test-image"])
-
-		// Verify the file was NOT saved (due to cleanup)
-		assert.Nil(t, resultStore.Map["test-image"])
-	})
-
-	t.Run("no cleanup on successful save", func(t *testing.T) {
-		resultStore := newFailingStorage()
-		resultStore.SetFailOnPut(false) // Make it succeed
-
-		app := New(
-			WithDebug(true),
-			WithLogger(zap.NewExample()),
-			WithUnsafe(true),
-			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
-				return NewBlobFromBytes([]byte("test content")), nil
-			})),
-			WithResultStorages(resultStore),
-		)
-
-		w := httptest.NewRecorder()
-		app.ServeHTTP(w, httptest.NewRequest(
-			http.MethodGet, "https://example.com/unsafe/test-image", nil))
-		time.Sleep(time.Millisecond * 20) // Wait for async save to complete
-
-		assert.Equal(t, 200, w.Code)
-		assert.Equal(t, "test content", w.Body.String())
-
-		// Verify Put was called
-		assert.Equal(t, 1, resultStore.GetPutCalls())
-
-		// Verify Delete was NOT called (no cleanup needed)
-		assert.Equal(t, 0, resultStore.DelCnt["test-image"])
-
-		// Verify the file WAS saved
-		assert.NotNil(t, resultStore.Map["test-image"])
-	})
-
-	t.Run("cleanup on partial upload with multiple result storages", func(t *testing.T) {
-		resultStore1 := newFailingStorage()
-		resultStore2 := newFailingStorage()
-
-		resultStore1.SetFailOnPut(true)  // First fails
-		resultStore2.SetFailOnPut(false) // Second succeeds
-
-		app := New(
-			WithDebug(true),
-			WithLogger(zap.NewExample()),
-			WithUnsafe(true),
-			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
-				return NewBlobFromBytes([]byte("test content")), nil
-			})),
-			WithResultStorages(resultStore1, resultStore2),
-		)
-
-		w := httptest.NewRecorder()
-		app.ServeHTTP(w, httptest.NewRequest(
-			http.MethodGet, "https://example.com/unsafe/test-image", nil))
-		time.Sleep(time.Millisecond * 20) // Wait for async save to complete
-
-		assert.Equal(t, 200, w.Code)
-
-		// Both storages should have been attempted
-		assert.Equal(t, 1, resultStore1.GetPutCalls())
-		assert.Equal(t, 1, resultStore2.GetPutCalls())
-
-		// Independent cleanup: only failed storage should have cleanup called
-		assert.Equal(t, 1, resultStore1.DelCnt["test-image"]) // Failed, so cleanup
-		assert.Equal(t, 0, resultStore2.DelCnt["test-image"]) // Succeeded, no cleanup
-
-		// First should not have the file (cleanup removed it), second should have it
-		assert.Nil(t, resultStore1.Map["test-image"])
-		assert.NotNil(t, resultStore2.Map["test-image"]) // Successful save preserved
-	})
-
-	t.Run("concurrent requests with save failures", func(t *testing.T) {
-		resultStore := newFailingStorage()
+		require.NoError(t, resultStore.mapStore.Put(context.Background(), "test-image", NewBlobFromBytes([]byte("previous"))))
 		resultStore.SetFailOnPut(true)
 
+		app := New(WithLogger(zap.NewExample()))
+		app.saveWithErrorHandling(context.Background(), []Storage{resultStore}, "test-image",
+			NewBlobFromBytes([]byte("new content")))
+
+		assert.Equal(t, 1, resultStore.GetPutCalls())
+		assert.Equal(t, 0, resultStore.delCount("test-image"), "a failed Put must not delete the stored object")
+		blob, err := resultStore.mapStore.Get(nil, "test-image")
+		require.NoError(t, err)
+		buf, err := blob.ReadAll()
+		require.NoError(t, err)
+		assert.Equal(t, "previous", string(buf), "the previous version survives a failed save")
+	})
+
+	t.Run("a successful save is stored", func(t *testing.T) {
+		resultStore := newFailingStorage()
+		app := New(
+			WithDebug(true),
+			WithLogger(zap.NewExample()),
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+				return NewBlobFromBytes([]byte("test content")), nil
+			})),
+			WithResultStorages(resultStore),
+		)
+
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(
+			http.MethodGet, "https://example.com/unsafe/test-image", nil))
+		time.Sleep(time.Millisecond * 20)
+
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, 1, resultStore.GetPutCalls())
+		assert.Equal(t, 0, resultStore.delCount("test-image"))
+		assert.Equal(t, 1, resultStore.saveCount("test-image"))
+	})
+
+	t.Run("one storage failing leaves the other and deletes nothing", func(t *testing.T) {
+		resultStore1 := newFailingStorage()
+		require.NoError(t, resultStore1.mapStore.Put(context.Background(), "test-image", NewBlobFromBytes([]byte("previous"))))
+		resultStore1.SetFailOnPut(true)
+		resultStore2 := newFailingStorage()
+
+		app := New(WithLogger(zap.NewExample()))
+		app.saveWithErrorHandling(context.Background(), []Storage{resultStore1, resultStore2}, "test-image",
+			NewBlobFromBytes([]byte("new content")))
+
+		assert.Equal(t, 1, resultStore1.GetPutCalls())
+		assert.Equal(t, 1, resultStore2.GetPutCalls())
+		assert.Equal(t, 0, resultStore1.delCount("test-image"))
+		assert.Equal(t, 0, resultStore2.delCount("test-image"))
+		blob, err := resultStore1.mapStore.Get(nil, "test-image")
+		require.NoError(t, err)
+		buf, err := blob.ReadAll()
+		require.NoError(t, err)
+		assert.Equal(t, "previous", string(buf), "the failed storage keeps its previous version")
+		assert.Equal(t, 1, resultStore2.saveCount("test-image"))
+	})
+
+	t.Run("concurrent requests with save failures delete nothing", func(t *testing.T) {
+		resultStore := newFailingStorage()
+		resultStore.SetFailOnPut(true)
 		app := New(
 			WithDebug(true),
 			WithLogger(zap.NewExample()),
@@ -2636,7 +3230,6 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 		n := 10
 		var wg sync.WaitGroup
 		wg.Add(n)
-
 		for i := 0; i < n; i++ {
 			go func(i int) {
 				defer wg.Done()
@@ -2646,22 +3239,18 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 				assert.Equal(t, 200, w.Code)
 			}(i)
 		}
-
 		wg.Wait()
-		time.Sleep(time.Millisecond * 50) // Wait for all async saves to complete
+		time.Sleep(time.Millisecond * 50)
 
-		// All should have attempted save
 		assert.Equal(t, n, resultStore.GetPutCalls())
-
-		// All should have cleanup
 		totalDeletes := 0
 		for i := 0; i < n; i++ {
-			totalDeletes += resultStore.DelCnt[fmt.Sprintf("image-%d", i)]
+			totalDeletes += resultStore.delCount(fmt.Sprintf("image-%d", i))
 		}
-		assert.Equal(t, n, totalDeletes)
+		assert.Equal(t, 0, totalDeletes)
 	})
 
-	t.Run("no cleanup when result storage disabled", func(t *testing.T) {
+	t.Run("no save when result storage disabled", func(t *testing.T) {
 		store := newMapStore()
 
 		app := New(
@@ -2672,7 +3261,6 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 				return NewBlobFromBytes([]byte("test content")), nil
 			})),
 			WithStorages(store),
-			// No result storage configured
 		)
 
 		w := httptest.NewRecorder()
@@ -2681,15 +3269,11 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 		time.Sleep(time.Millisecond * 20)
 
 		assert.Equal(t, 200, w.Code)
-
-		// Source storage should have the file
-		assert.NotNil(t, store.Map["test-image"])
-		assert.Equal(t, 1, store.SaveCnt["test-image"])
-		assert.Equal(t, 0, store.DelCnt["test-image"])
+		assert.Equal(t, 1, store.saveCount("test-image"))
+		assert.Equal(t, 0, store.delCount("test-image"))
 	})
 
-	t.Run("cleanup on timeout during save", func(t *testing.T) {
-		// Use a custom storage that sleeps during Put to simulate timeout
+	t.Run("a timed out save deletes nothing", func(t *testing.T) {
 		slowStorage := &slowPutStorage{
 			mapStore: newMapStore(),
 			delay:    time.Millisecond * 100,
@@ -2699,7 +3283,7 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 			WithDebug(true),
 			WithLogger(zap.NewExample()),
 			WithUnsafe(true),
-			WithSaveTimeout(time.Millisecond*10), // Short timeout
+			WithSaveTimeout(time.Millisecond*10),
 			WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
 				return NewBlobFromBytes([]byte("test content")), nil
 			})),
@@ -2709,12 +3293,10 @@ func TestResultStorageCleanupOnFailure(t *testing.T) {
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(
 			http.MethodGet, "https://example.com/unsafe/test-image", nil))
-		time.Sleep(time.Millisecond * 150) // Wait for timeout and cleanup
+		time.Sleep(time.Millisecond * 150)
 
-		assert.Equal(t, 200, w.Code) // Request should still succeed
-
-		// Cleanup should have been called due to timeout
-		assert.Equal(t, 1, slowStorage.DelCnt["test-image"])
+		assert.Equal(t, 200, w.Code)
+		assert.Equal(t, 0, slowStorage.delCount("test-image"))
 	})
 }
 
@@ -2743,15 +3325,22 @@ func TestResultStorageCleanupWithProcessingError(t *testing.T) {
 		assert.Equal(t, 500, w.Code) // Processing error
 
 		// No save should have been attempted
-		assert.Equal(t, 0, resultStore.SaveCnt["test-image"])
-		assert.Equal(t, 0, resultStore.DelCnt["test-image"])
-		assert.Nil(t, resultStore.Map["test-image"])
+		assert.Equal(t, 0, resultStore.saveCount("test-image"))
+		assert.Equal(t, 0, resultStore.delCount("test-image"))
+		assert.Nil(t, resultStore.getBlob("test-image"))
 	})
+}
+
+func pngImageBytes(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/gopher-front.png")
+	require.NoError(t, err)
+	return b
 }
 
 func TestResponseRawOnError(t *testing.T) {
 	t.Run("disabled returns error JSON", func(t *testing.T) {
-		testImageData := []byte("test image data")
+		testImageData := pngImageBytes(t)
 		app := New(
 			WithUnsafe(true),
 			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
@@ -2773,7 +3362,7 @@ func TestResponseRawOnError(t *testing.T) {
 	})
 
 	t.Run("enabled returns raw image with error status", func(t *testing.T) {
-		testImageData := []byte("test image data")
+		testImageData := pngImageBytes(t)
 		app := New(
 			WithUnsafe(true),
 			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
@@ -2792,6 +3381,219 @@ func TestResponseRawOnError(t *testing.T) {
 		assert.Equal(t, 422, w.Code)
 		assert.Equal(t, testImageData, w.Body.Bytes())
 		assert.NotContains(t, w.Header().Get("Content-Type"), "application/json")
+	})
+
+	t.Run("failed source returns an error instead of a panic", func(t *testing.T) {
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				return NewBlob(func() (io.ReadCloser, int64, error) {
+					return nil, 0, errors.New("source unavailable")
+				}), nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrMaxResolutionExceeded
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.jpg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 500, w.Code)
+		assert.Contains(t, w.Body.String(), "source unavailable")
+	})
+
+	t.Run("raw body is still served when the source returns it with an error", func(t *testing.T) {
+		body := pngImageBytes(t)
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				return NewBlob(func() (io.ReadCloser, int64, error) {
+					return io.NopCloser(bytes.NewReader(body)), int64(len(body)), ErrNotFound
+				}), nil
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.jpg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 404, w.Code)
+		assert.Equal(t, body, w.Body.Bytes())
+	})
+
+	t.Run("source with no reader and no error reports the processing error", func(t *testing.T) {
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				return NewBlob(func() (io.ReadCloser, int64, error) {
+					return nil, 1, nil
+				}), nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrUnsupportedFormat
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.jpg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 406, w.Code)
+		assert.Contains(t, w.Body.String(), "unsupported format")
+	})
+
+	t.Run("a source that is not an image is not served raw", func(t *testing.T) {
+		page := []byte("<html><script>alert(document.domain)</script></html>")
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				blob := NewBlobFromBytes(page)
+				blob.SetContentType("text/html")
+				return blob, nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrUnsupportedFormat
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.jpg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 406, w.Code)
+		assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+		assert.NotContains(t, w.Body.String(), "<script>")
+	})
+
+	t.Run("the bytes decide the content type, not the loader", func(t *testing.T) {
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				blob := NewBlobFromBytes(pngImageBytes(t))
+				blob.SetContentType("text/html") // a lying loader
+				return blob, nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrMaxResolutionExceeded
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.jpg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 422, w.Code)
+		assert.Equal(t, "image/png", w.Header().Get("Content-Type"))
+		assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+		assert.Equal(t, strconv.Itoa(len(pngImageBytes(t))), w.Header().Get("Content-Length"))
+		assert.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+	})
+
+	t.Run("an svg source keeps the sandbox policy", func(t *testing.T) {
+		svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				return NewBlobFromBytes(svg), nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrMaxResolutionExceeded
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.svg", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 422, w.Code)
+		assert.Equal(t, "image/svg+xml", w.Header().Get("Content-Type"))
+		assert.NotEmpty(t, w.Header().Get("Content-Security-Policy"))
+		assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
+	})
+
+	t.Run("xhtml smuggled as xml is refused", func(t *testing.T) {
+		doc := []byte(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`)
+		for _, claimed := range []string{"text/xml", "application/xml", ""} {
+			app := New(
+				WithUnsafe(true),
+				WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+					blob := NewBlobFromBytes(doc)
+					if claimed != "" {
+						blob.SetContentType(claimed)
+					}
+					return blob, nil
+				})),
+				WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+					return nil, ErrUnsupportedFormat
+				})),
+				WithResponseRawOnError(true),
+			)
+
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/unsafe/x.jpg", nil))
+
+			assert.Equal(t, 406, w.Code, "claimed %q", claimed)
+			assert.NotContains(t, w.Body.String(), "<script>", "claimed %q", claimed)
+		}
+	})
+
+	t.Run("an svg claim the sniffer misses still gets the sandbox", func(t *testing.T) {
+		svg := []byte(`<?xml version="1.0"?>
+<!DOCTYPE svg [<!ENTITY a "b">]>
+<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				blob := NewBlobFromBytes(svg)
+				blob.SetContentType("image/svg+xml; charset=utf-8")
+				return blob, nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrUnsupportedFormat
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/unsafe/x.svg", nil))
+
+		assert.Equal(t, 406, w.Code)
+		assert.Equal(t, "image/svg+xml", w.Header().Get("Content-Type"))
+		assert.Contains(t, w.Header().Get("Content-Security-Policy"), "sandbox")
+	})
+
+	t.Run("a non-image media type is still served raw", func(t *testing.T) {
+		// imagor is used for more than images: a custom processor or passthrough
+		// can hand back video, PDF or any other binary.
+		video := []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+		app := New(
+			WithUnsafe(true),
+			WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+				blob := NewBlobFromBytes(video)
+				blob.SetContentType("video/mp4")
+				return blob, nil
+			})),
+			WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+				return nil, ErrUnsupportedFormat
+			})),
+			WithResponseRawOnError(true),
+		)
+
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/unsafe/test.mp4", nil)
+		app.ServeHTTP(w, req)
+
+		assert.Equal(t, 406, w.Code)
+		assert.Equal(t, "video/mp4", w.Header().Get("Content-Type"))
+		assert.Equal(t, video, w.Body.Bytes())
 	})
 
 	t.Run("no blob returns normal error", func(t *testing.T) {
@@ -2845,7 +3647,7 @@ func TestResponseRawOnError(t *testing.T) {
 
 		for _, tc := range testCases {
 			t.Run(tc.name, func(t *testing.T) {
-				testImageData := []byte("test image")
+				testImageData := pngImageBytes(t)
 				app := New(
 					WithUnsafe(true),
 					WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
@@ -2886,4 +3688,406 @@ func TestResponseRawOnError(t *testing.T) {
 		assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
 		assert.Contains(t, w.Body.String(), "timeout")
 	})
+}
+
+// TestWithGetSignerOption verifies that WithGetSigner correctly wires the
+// function into the Imagor struct and that the static Signer is NOT set
+// (so New() won't install the default signer and shadow it).
+func TestWithGetSignerOption(t *testing.T) {
+	staticSigner := imagorpath.NewDefaultSigner("abc")
+
+	t.Run("sets GetSigner field", func(t *testing.T) {
+		fn := func(*http.Request) imagorpath.Signer { return staticSigner }
+		app := New(WithGetSigner(fn))
+		assert.NotNil(t, app.GetSigner, "GetSigner must be set")
+		assert.Nil(t, app.Signer, "Signer must be nil when GetSigner is provided")
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		assert.Equal(t, staticSigner, app.GetSigner(req))
+	})
+
+	t.Run("nil fn is no-op — default signer still installed", func(t *testing.T) {
+		app := New() // no WithGetSigner → default signer
+		assert.Nil(t, app.GetSigner)
+		assert.NotNil(t, app.Signer, "default signer should be set when GetSigner absent")
+	})
+
+	t.Run("GetSigner overrides static Signer — static is ignored", func(t *testing.T) {
+		otherSigner := imagorpath.NewDefaultSigner("xyz")
+		fn := func(*http.Request) imagorpath.Signer { return otherSigner }
+		// WithSigner sets app.Signer; WithGetSigner should take runtime priority
+		app := New(
+			WithSigner(staticSigner),
+			WithGetSigner(fn),
+		)
+		assert.NotNil(t, app.GetSigner)
+		assert.NotNil(t, app.Signer, "static Signer may still be set, but GetSigner wins at runtime")
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		assert.Equal(t, otherSigner, app.GetSigner(req))
+	})
+
+	t.Run("returns different signer per host", func(t *testing.T) {
+		signerA := imagorpath.NewDefaultSigner("a")
+		signerB := imagorpath.NewDefaultSigner("b")
+		fn := func(r *http.Request) imagorpath.Signer {
+			switch r.Host {
+			case "a.example.com":
+				return signerA
+			case "b.example.com":
+				return signerB
+			}
+			return nil
+		}
+		app := New(WithGetSigner(fn))
+		reqA := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqA.Host = "a.example.com"
+		reqB := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqB.Host = "b.example.com"
+		reqC := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqC.Host = "c.example.com"
+		assert.Equal(t, signerA, app.GetSigner(reqA))
+		assert.Equal(t, signerB, app.GetSigner(reqB))
+		assert.Nil(t, app.GetSigner(reqC), "unknown host should return nil")
+	})
+}
+
+// TestWithGetResultKeyOption verifies that WithGetResultKey correctly wires the
+// function into the Imagor struct and that the function is callable as expected.
+func TestWithGetResultKeyOption(t *testing.T) {
+	t.Run("sets GetResultKey field", func(t *testing.T) {
+		fn := func(r *http.Request, p imagorpath.Params) string {
+			return "tenant/" + p.Path
+		}
+		app := New(WithUnsafe(true), WithGetResultKey(fn))
+		assert.NotNil(t, app.GetResultKey, "GetResultKey must be set")
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		key := app.GetResultKey(req, imagorpath.Params{Path: "300x200/image.jpg"})
+		assert.Equal(t, "tenant/300x200/image.jpg", key)
+	})
+
+	t.Run("nil fn leaves GetResultKey unset", func(t *testing.T) {
+		app := New(WithUnsafe(true))
+		assert.Nil(t, app.GetResultKey)
+	})
+
+	t.Run("returns per-request scoped key", func(t *testing.T) {
+		fn := func(r *http.Request, p imagorpath.Params) string {
+			return r.Host + "/" + p.Path
+		}
+		app := New(WithUnsafe(true), WithGetResultKey(fn))
+		reqA := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqA.Host = "space-a.example.com"
+		reqB := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqB.Host = "space-b.example.com"
+		p := imagorpath.Params{Path: "filters:format(webp)/photo.jpg"}
+		keyA := app.GetResultKey(reqA, p)
+		keyB := app.GetResultKey(reqB, p)
+		assert.Equal(t, "space-a.example.com/filters:format(webp)/photo.jpg", keyA)
+		assert.Equal(t, "space-b.example.com/filters:format(webp)/photo.jpg", keyB)
+		assert.NotEqual(t, keyA, keyB, "different hosts must produce different result keys")
+	})
+
+	t.Run("empty path returns empty key (disables result storage)", func(t *testing.T) {
+		fn := func(r *http.Request, p imagorpath.Params) string {
+			if p.Image == "" {
+				return "" // no image → no result key
+			}
+			return "tenant/" + p.Path
+		}
+		app := New(WithUnsafe(true), WithGetResultKey(fn))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		assert.Equal(t, "", app.GetResultKey(req, imagorpath.Params{}))
+		assert.Equal(t, "tenant/200x200/photo.jpg", app.GetResultKey(req, imagorpath.Params{
+			Image: "photo.jpg",
+			Path:  "200x200/photo.jpg",
+		}))
+	})
+}
+
+func TestGetSigner(t *testing.T) {
+	secrets := map[string]string{
+		"space-a.example.com": "secret-a",
+		"space-b.example.com": "secret-b",
+	}
+	// WithDebug(true) is required here so the nil-signer debug-log branch is covered.
+	app := New(
+		WithDebug(true),
+		WithLogger(zap.NewExample()),
+		WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("fake")), nil
+		})),
+		WithGetSigner(func(r *http.Request) imagorpath.Signer {
+			secret, ok := secrets[r.Host]
+			if !ok {
+				return nil
+			}
+			return imagorpath.NewHMACSigner(sha256.New, 0, secret)
+		}),
+	)
+
+	// Valid request for space-a
+	signerA := imagorpath.NewHMACSigner(sha256.New, 0, "secret-a")
+	path := imagorpath.Generate(imagorpath.Params{Image: "photo.jpg", Width: 300, Height: 200}, signerA)
+	req := httptest.NewRequest(http.MethodGet, "/"+path, nil)
+	req.Host = "space-a.example.com"
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	assert.Equal(t, 200, w.Code)
+
+	// Space-A HMAC on space-B request → signature mismatch (wrong hash, not nil signer)
+	req2 := httptest.NewRequest(http.MethodGet, "/"+path, nil)
+	req2.Host = "space-b.example.com"
+	w2 := httptest.NewRecorder()
+	app.ServeHTTP(w2, req2)
+	assert.Equal(t, 403, w2.Code)
+	assert.Equal(t, jsonStr(ErrSignatureMismatch), w2.Body.String())
+
+	// Unknown host → GetSigner returns nil → ErrSignatureMismatch (debug branch covered)
+	req3 := httptest.NewRequest(http.MethodGet, "/"+path, nil)
+	req3.Host = "unknown.example.com"
+	w3 := httptest.NewRecorder()
+	app.ServeHTTP(w3, req3)
+	assert.Equal(t, 403, w3.Code)
+	assert.Equal(t, jsonStr(ErrSignatureMismatch), w3.Body.String())
+
+	// Valid request for space-b with space-b signer
+	signerB := imagorpath.NewHMACSigner(sha256.New, 0, "secret-b")
+	pathB := imagorpath.Generate(imagorpath.Params{Image: "photo.jpg", Width: 300, Height: 200}, signerB)
+	req4 := httptest.NewRequest(http.MethodGet, "/"+pathB, nil)
+	req4.Host = "space-b.example.com"
+	w4 := httptest.NewRecorder()
+	app.ServeHTTP(w4, req4)
+	assert.Equal(t, 200, w4.Code)
+
+	// Unsafe mode + nil GetSigner → still 403.
+	// GetSigner returning nil means "tenant not recognised" — this is a hard deny
+	// regardless of unsafe mode. Unsafe only bypasses the HMAC hash check, not
+	// tenant identity resolution.
+	appUnsafe := New(
+		WithDebug(true),
+		WithLogger(zap.NewExample()),
+		WithUnsafe(true),
+		WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("fake")), nil
+		})),
+		WithGetSigner(func(r *http.Request) imagorpath.Signer {
+			return nil // always unknown tenant
+		}),
+	)
+	reqUnsafe := httptest.NewRequest(http.MethodGet, "/unsafe/photo.jpg", nil)
+	reqUnsafe.Host = "unknown.example.com"
+	wUnsafe := httptest.NewRecorder()
+	appUnsafe.ServeHTTP(wUnsafe, reqUnsafe)
+	assert.Equal(t, 403, wUnsafe.Code, "nil GetSigner must deny even in unsafe mode")
+	assert.Equal(t, jsonStr(ErrSignatureMismatch), wUnsafe.Body.String())
+}
+
+func TestGetResultKey(t *testing.T) {
+	baseDomain := ".example.com"
+	app := New(
+		WithUnsafe(true),
+		WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("fake")), nil
+		})),
+		WithGetResultKey(func(r *http.Request, p imagorpath.Params) string {
+			host := r.Host
+			if strings.HasSuffix(host, baseDomain) {
+				spaceKey := strings.TrimSuffix(host, baseDomain)
+				if spaceKey != "" && p.Image != "" {
+					return spaceKey + "/" + p.Path
+				}
+			}
+			return p.Path
+		}),
+	)
+
+	// Same path, different hosts → different result keys, different responses
+	reqA := httptest.NewRequest(http.MethodGet, "/unsafe/300x200/photo.jpg", nil)
+	reqA.Host = "space-a.example.com"
+	wA := httptest.NewRecorder()
+	app.ServeHTTP(wA, reqA)
+	assert.Equal(t, 200, wA.Code)
+
+	reqB := httptest.NewRequest(http.MethodGet, "/unsafe/300x200/photo.jpg", nil)
+	reqB.Host = "space-b.example.com"
+	wB := httptest.NewRecorder()
+	app.ServeHTTP(wB, reqB)
+	assert.Equal(t, 200, wB.Code)
+
+	// Verify GetResultKey is scoping correctly by checking with result storage:
+	// space-a and space-b result keys must be distinct
+	resultStore := newMapStore()
+	appWithStorage := New(
+		WithUnsafe(true),
+		WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("data-" + r.Host)), nil
+		})),
+		WithResultStorages(resultStore),
+		WithGetResultKey(func(r *http.Request, p imagorpath.Params) string {
+			host := r.Host
+			if strings.HasSuffix(host, baseDomain) {
+				spaceKey := strings.TrimSuffix(host, baseDomain)
+				if spaceKey != "" && p.Image != "" {
+					return spaceKey + "/" + p.Path
+				}
+			}
+			return p.Path
+		}),
+	)
+
+	reqA2 := httptest.NewRequest(http.MethodGet, "/unsafe/photo.jpg", nil)
+	reqA2.Host = "space-a.example.com"
+	wA2 := httptest.NewRecorder()
+	appWithStorage.ServeHTTP(wA2, reqA2)
+	time.Sleep(time.Millisecond * 20) // wait for async save
+	assert.Equal(t, 200, wA2.Code)
+
+	// Result for space-a is stored under "space-a/photo.jpg", not "photo.jpg"
+	assert.NotNil(t, resultStore.getBlob("space-a/photo.jpg"))
+	assert.Nil(t, resultStore.getBlob("photo.jpg"))
+}
+
+// ctxResultStore opens every reader with the context of the request that
+// called Get, the way the S3 and GCS storages do.
+type ctxResultStore struct {
+	buf     []byte
+	stat    *Stat // the stored result's Stat, nil for none
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *ctxResultStore) Get(r *http.Request, _ string) (*Blob, error) {
+	ctx := r.Context()
+	s.once.Do(func() {
+		close(s.entered)
+		<-s.release
+	})
+	blob := NewBlob(func() (io.ReadCloser, int64, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		return io.NopCloser(bytes.NewReader(s.buf)), int64(len(s.buf)), nil
+	})
+	blob.Stat = s.stat
+	return blob, nil
+}
+
+func (s *ctxResultStore) Stat(context.Context, string) (*Stat, error) { return nil, ErrNotFound }
+func (s *ctxResultStore) Put(context.Context, string, *Blob) error    { return nil }
+func (s *ctxResultStore) Delete(context.Context, string) error        { return nil }
+
+// headerWaitWriter holds the response at its first Header call, which
+// ServeHTTP makes before it opens the blob reader.
+type headerWaitWriter struct {
+	*httptest.ResponseRecorder
+	wait chan struct{}
+	once sync.Once
+}
+
+func (w *headerWaitWriter) Header() http.Header {
+	w.once.Do(func() { <-w.wait })
+	return w.ResponseRecorder.Header()
+}
+
+func TestSharedResultBlobAfterLeaderRequestDone(t *testing.T) {
+	store := &ctxResultStore{
+		buf:     []byte("result bytes"),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	app := New(
+		WithUnsafe(true),
+		WithLoadTimeout(time.Second),
+		WithLoaders(loaderFunc(func(r *http.Request, image string) (*Blob, error) {
+			return NewBlobFromBytes([]byte("source")), nil
+		})),
+		WithResultStorages(store),
+	)
+	require.NoError(t, app.Startup(context.Background()))
+	defer func() { require.NoError(t, app.Shutdown(context.Background())) }()
+
+	const path = "/unsafe/fit-in/100x100/foo.jpg"
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+	leaderDone := make(chan struct{})
+	leaderW := httptest.NewRecorder()
+	go func() {
+		defer close(leaderDone)
+		app.ServeHTTP(leaderW, httptest.NewRequest(http.MethodGet, path, nil).WithContext(leaderCtx))
+	}()
+	<-store.entered
+
+	// The follower joins the leader's flight and is held until the leader's
+	// request has ended, as a slower client would be.
+	followerW := &headerWaitWriter{ResponseRecorder: httptest.NewRecorder(), wait: make(chan struct{})}
+	followerDone := make(chan any, 1)
+	go func() {
+		defer func() { followerDone <- recover() }()
+		app.ServeHTTP(followerW, httptest.NewRequest(http.MethodGet, path, nil))
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(store.release)
+	<-leaderDone
+	cancelLeader()
+	close(followerW.wait)
+
+	require.Nil(t, <-followerDone, "follower request panicked")
+	assert.Equal(t, http.StatusOK, leaderW.Code)
+	assert.Equal(t, "result bytes", leaderW.Body.String())
+	assert.Equal(t, http.StatusOK, followerW.Code)
+	assert.Equal(t, "result bytes", followerW.Body.String())
+}
+
+func TestSharedResultBlobChecksSourceOncePerFlight(t *testing.T) {
+	now := time.Now()
+	store := &ctxResultStore{
+		buf:     []byte("result bytes"),
+		stat:    &Stat{ModifiedTime: now},
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	loader := newLoaderWithStat()
+	loader.data["foo.jpg"] = NewBlobFromBytes([]byte("source"))
+	loader.modTime["foo.jpg"] = now.Add(-time.Hour)
+	app := New(
+		WithUnsafe(true),
+		WithLoadTimeout(time.Second),
+		WithLoaders(loader),
+		WithResultStorages(store),
+		WithModifiedTimeCheck(true),
+	)
+	require.NoError(t, app.Startup(context.Background()))
+	defer func() { require.NoError(t, app.Shutdown(context.Background())) }()
+
+	const path = "/unsafe/fit-in/100x100/foo.jpg"
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+	leaderDone := make(chan struct{})
+	leaderW := httptest.NewRecorder()
+	go func() {
+		defer close(leaderDone)
+		app.ServeHTTP(leaderW, httptest.NewRequest(http.MethodGet, path, nil).WithContext(leaderCtx))
+	}()
+	<-store.entered
+
+	// The follower is held until the leader's request ends, so it reloads with its own.
+	followerW := &headerWaitWriter{ResponseRecorder: httptest.NewRecorder(), wait: make(chan struct{})}
+	followerDone := make(chan struct{})
+	go func() {
+		defer close(followerDone)
+		app.ServeHTTP(followerW, httptest.NewRequest(http.MethodGet, path, nil))
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(store.release)
+	<-leaderDone
+	cancelLeader()
+	close(followerW.wait)
+	<-followerDone
+
+	assert.Equal(t, http.StatusOK, leaderW.Code)
+	assert.Equal(t, "result bytes", leaderW.Body.String())
+	assert.Equal(t, http.StatusOK, followerW.Code)
+	assert.Equal(t, "result bytes", followerW.Body.String())
+	// A follower that missed the flight checks the source again, so this cannot pass by luck.
+	assert.Equal(t, 1, loader.GetStatCalls(), "source stat calls for one flight")
 }

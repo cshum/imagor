@@ -2,17 +2,19 @@ package s3storage
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/kumparan/imagor"
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
+	"github.com/kumparan/imagor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -136,6 +138,22 @@ func TestS3Store_Path(t *testing.T) {
 			expectedBucket: "mybucket",
 			expectedPath:   "images/foo/bar",
 			expectedOk:     true,
+		},
+		{
+			name:           "dot segments cannot leave the base dir",
+			bucket:         "mybucket",
+			baseDir:        "home/imagor",
+			image:          "../other/photo.jpg",
+			expectedBucket: "mybucket",
+			expectedOk:     false,
+		},
+		{
+			name:           "dot segments inside the base dir are refused",
+			bucket:         "mybucket",
+			baseDir:        "home/imagor",
+			image:          "sub/../photo.jpg",
+			expectedBucket: "mybucket",
+			expectedOk:     false,
 		},
 	}
 	for _, tt := range tests {
@@ -263,6 +281,33 @@ func TestExpiration(t *testing.T) {
 	b, _ = s.Get(&http.Request{}, "/foo/bar/asdf")
 	_, err = b.ReadAll()
 	require.ErrorIs(t, err, imagor.ErrExpired)
+}
+
+func TestPut_WithTagging(t *testing.T) {
+	var receivedTagging string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedTagging = r.Header.Get("X-Amz-Tagging")
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+		w.Header().Set("ETag", `"etag"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	ctx := context.Background()
+	s := New(
+		aws.Config{
+			Region:      "eu-central-1",
+			Credentials: credentials.NewStaticCredentialsProvider("YOUR-ACCESSKEYID", "YOUR-SECRETACCESSKEY", ""),
+		},
+		"test",
+		WithTagging("lifecycle=generated&source=imagor"),
+		WithEndpoint(ts.URL),
+		WithForcePathStyle(true),
+	)
+
+	require.NoError(t, s.Put(ctx, "/foo/bar.png", imagor.NewBlobFromBytes([]byte("bar"))))
+	assert.Equal(t, "lifecycle=generated&source=imagor", receivedTagging)
 }
 
 func TestWithEndpoint(t *testing.T) {
@@ -419,6 +464,74 @@ func TestWithForcePathStyleDefault(t *testing.T) {
 	assert.True(t, s2.ForcePathStyle)
 }
 
+func TestWithStorageClass(t *testing.T) {
+	tests := []struct {
+		name          string
+		storageClass  string
+		expectedClass string
+	}{
+		{
+			name:          "valid storage class",
+			storageClass:  "GLACIER",
+			expectedClass: "GLACIER",
+		},
+		{
+			name:          "invalid storage class falls back to STANDARD",
+			storageClass:  "NOT_A_CLASS",
+			expectedClass: "STANDARD",
+		},
+		{
+			name:          "empty storage class falls back to STANDARD",
+			storageClass:  "",
+			expectedClass: "STANDARD",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := aws.Config{Region: "us-east-1"}
+			s := New(cfg, "test-bucket", WithStorageClass(tt.storageClass))
+			assert.Equal(t, tt.expectedClass, s.StorageClass)
+		})
+	}
+}
+
+func TestWithTaggingOption(t *testing.T) {
+	tests := []struct {
+		name            string
+		tagging         string
+		initialTagging  string
+		expectedTagging string
+	}{
+		{
+			name:            "valid tagging is set",
+			tagging:         "foo=bar&source=imagor",
+			initialTagging:  "",
+			expectedTagging: "foo=bar&source=imagor",
+		},
+		{
+			name:            "whitespace only does not overwrite",
+			tagging:         "   ",
+			initialTagging:  "keep=this",
+			expectedTagging: "keep=this",
+		},
+		{
+			name:            "invalid query string does not overwrite",
+			tagging:         "%zz",
+			initialTagging:  "keep=this",
+			expectedTagging: "keep=this",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &S3Storage{Tagging: tt.initialTagging}
+			WithTagging(tt.tagging)(s)
+			assert.Equal(t, tt.expectedTagging, s.Tagging)
+		})
+	}
+}
+
 func TestWildcardBucket_Path(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -535,6 +648,85 @@ func TestWildcardBucket_CRUD(t *testing.T) {
 	assert.Equal(t, imagor.ErrNotFound, err)
 }
 
+func TestWildcardBucket_ResultCRUDUsesSourceBucket(t *testing.T) {
+	ts := fakeS3Server()
+	defer ts.Close()
+
+	ctx := context.Background()
+	r := (&http.Request{}).WithContext(ctx)
+
+	cfg := fakeS3Config(ts, "bucket-a")
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(ts.URL)
+		o.UsePathStyle = true
+	})
+	_, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("bucket-b")})
+	require.NoError(t, err)
+
+	s := New(cfg, "*", WithEndpoint(ts.URL), WithForcePathStyle(true))
+	resultKey := "/1600x0/filters:format(webp)/bucket-b/images/photo.jpg"
+	sourceKey := "/bucket-b/images/photo.jpg"
+	ctx = imagor.ContextWithSourceImageKey(ctx, sourceKey)
+	r = r.WithContext(ctx)
+	bucket, storedKey, ok := s.resolveRequest(ctx, resultKey)
+	require.True(t, ok)
+	assert.Equal(t, "bucket-b", bucket)
+
+	require.NoError(t, s.Put(ctx, resultKey, imagor.NewBlobFromBytes([]byte("result-b"))))
+
+	b, err := s.Get(r, resultKey)
+	require.NoError(t, err)
+	buf, err := b.ReadAll()
+	require.NoError(t, err)
+	assert.Equal(t, "result-b", string(buf))
+
+	stat, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(storedKey),
+	})
+	require.NoError(t, err)
+	assert.NotNil(t, stat)
+
+	require.NoError(t, s.Delete(ctx, resultKey))
+	_, err = client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(storedKey),
+	})
+	require.Error(t, err)
+}
+
+func TestWildcardBucket_ResolveRequest(t *testing.T) {
+	cfg := aws.Config{Region: "us-east-1"}
+	s := New(cfg, "*", WithPathPrefix("/cache"))
+
+	t.Run("falls back to image path without source context", func(t *testing.T) {
+		bucket, key, ok := s.resolveRequest(context.Background(), "/bucket-a/cache/result.webp")
+		require.True(t, ok)
+		assert.Equal(t, "bucket-a", bucket)
+		assert.Equal(t, "result.webp", key)
+	})
+
+	t.Run("uses source path from context", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "/bucket-b/cache/source/image.jpg")
+		bucket, key, ok := s.resolveRequest(ctx, "/cache/processed/result.webp")
+		require.True(t, ok)
+		assert.Equal(t, "bucket-b", bucket)
+		assert.Equal(t, "processed/result.webp", key)
+	})
+
+	t.Run("fails when source path in context is invalid", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "invalid-source")
+		_, _, ok := s.resolveRequest(ctx, "/cache/processed/result.webp")
+		assert.False(t, ok)
+	})
+
+	t.Run("fails when result key does not match path prefix", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "/bucket-b/cache/source/image.jpg")
+		_, _, ok := s.resolveRequest(ctx, "/other/processed/result.webp")
+		assert.False(t, ok)
+	})
+}
+
 func TestLocalstackCompatibility(t *testing.T) {
 	cfg := aws.Config{
 		Region: "us-east-1",
@@ -600,4 +792,43 @@ func TestLocalstackCompatibility(t *testing.T) {
 			assert.NotEmpty(t, path, "Path should not be empty")
 		})
 	}
+}
+
+func TestPut_UnknownSize(t *testing.T) {
+	ts := fakeS3Server()
+	defer ts.Close()
+
+	ctx := context.Background()
+	r := (&http.Request{}).WithContext(ctx)
+	s := New(fakeS3Config(ts, "test"), "test", WithEndpoint(ts.URL), WithForcePathStyle(true))
+
+	// A loader reports size 0 when the origin sends no Content-Length (chunked response).
+	blob := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(strings.NewReader("chunked body")), 0, nil
+	})
+	require.NoError(t, s.Put(ctx, "/foo/chunked", blob))
+
+	b, err := s.Get(r, "/foo/chunked")
+	require.NoError(t, err)
+	buf, err := b.ReadAll()
+	require.NoError(t, err)
+	assert.Equal(t, "chunked body", string(buf))
+}
+
+func TestPutRejectsShortBody(t *testing.T) {
+	ts := fakeS3Server()
+	defer ts.Close()
+	s := New(fakeS3Config(ts, "test"), "test", WithPathPrefix("/foo"), WithEndpoint(ts.URL), WithForcePathStyle(true))
+	ctx := context.Background()
+
+	body := []byte(strings.Repeat("x", 4096))
+	// Sends 2 KB while declaring 4 KB: the transport rejects it, so no object
+	// is ever created.
+	blob := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(strings.NewReader(string(body[:2048]))), int64(len(body)), nil
+	})
+
+	assert.Error(t, s.Put(ctx, "/foo/short", blob))
+	_, err := s.Stat(ctx, "/foo/short")
+	assert.ErrorIs(t, err, imagor.ErrNotFound)
 }

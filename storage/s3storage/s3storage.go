@@ -1,11 +1,11 @@
 package s3storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +26,7 @@ type S3Storage struct {
 	BaseDir        string
 	PathPrefix     string
 	ACL            string
+	Tagging        string
 	SafeChars      string
 	StorageClass   string
 	Expiration     time.Duration
@@ -50,7 +51,6 @@ func New(cfg aws.Config, bucket string, options ...Option) *S3Storage {
 
 		BaseDir:    baseDir,
 		PathPrefix: "/",
-		ACL:        string(types.ObjectCannedACLPublicRead),
 	}
 	for _, option := range options {
 		option(s)
@@ -106,6 +106,21 @@ func (s *S3Storage) resolve(image string) (bucket, key string, ok bool) {
 	return s.Bucket, key, ok
 }
 
+func (s *S3Storage) resolveRequest(ctx context.Context, image string) (bucket, key string, ok bool) {
+	if source := imagor.SourceImageKeyFromContext(ctx); source != "" {
+		bucket, _, ok = s.resolve(source)
+		if !ok {
+			return "", "", false
+		}
+		key, ok = s.Path(image)
+		if !ok {
+			return "", "", false
+		}
+		return bucket, key, true
+	}
+	return s.resolve(image)
+}
+
 // pathFromNormalized computes the storage key from an already-slash-prefixed path,
 // applying PathPrefix and BaseDir transformations.
 func (s *S3Storage) pathFromNormalized(image string) (string, bool) {
@@ -113,9 +128,9 @@ func (s *S3Storage) pathFromNormalized(image string) (string, bool) {
 	if !strings.HasPrefix(image, s.PathPrefix) {
 		return "", false
 	}
-	result := filepath.Join(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
-	if len(result) > 0 && result[0] == '/' {
-		result = result[1:]
+	result, ok := imagorpath.ConfineJoin(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
+	if !ok {
+		return "", false
 	}
 	return result, true
 }
@@ -126,9 +141,9 @@ func (s *S3Storage) Path(image string) (string, bool) {
 	if !strings.HasPrefix(image, s.PathPrefix) {
 		return "", false
 	}
-	result := filepath.Join(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
-	if len(result) > 0 && result[0] == '/' {
-		result = result[1:]
+	result, ok := imagorpath.ConfineJoin(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
+	if !ok {
+		return "", false
 	}
 	return result, true
 }
@@ -136,7 +151,7 @@ func (s *S3Storage) Path(image string) (string, bool) {
 // Get implements imagor.Storage interface
 func (s *S3Storage) Get(r *http.Request, image string) (*imagor.Blob, error) {
 	ctx := r.Context()
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return nil, imagor.ErrInvalid
 	}
@@ -167,7 +182,7 @@ func (s *S3Storage) Get(r *http.Request, image string) (*imagor.Blob, error) {
 			}
 		})
 		if s.Expiration > 0 && out.LastModified != nil {
-			if time.Now().Sub(*out.LastModified) > s.Expiration {
+			if time.Since(*out.LastModified) > s.Expiration {
 				return nil, 0, imagor.ErrExpired
 			}
 		}
@@ -182,7 +197,7 @@ func (s *S3Storage) Get(r *http.Request, image string) (*imagor.Blob, error) {
 
 // Put implements imagor.Storage interface
 func (s *S3Storage) Put(ctx context.Context, image string, blob *imagor.Blob) error {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return imagor.ErrInvalid
 	}
@@ -193,9 +208,21 @@ func (s *S3Storage) Put(ctx context.Context, image string, blob *imagor.Blob) er
 	defer func() {
 		_ = reader.Close()
 	}()
+	var body io.Reader = reader
+	if size <= 0 {
+		// Size unknown, e.g. an HTTP origin answering without Content-Length.
+		// Buffer the body: S3 needs the real length, and sending 0 makes it
+		// reject the checksum (BadDigest) or store an empty object.
+		buf, err := io.ReadAll(reader)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(buf)
+		size = int64(len(buf))
+	}
 
 	input := &s3.PutObjectInput{
-		Body:          reader,
+		Body:          body,
 		Bucket:        aws.String(bucket),
 		ContentType:   aws.String(blob.ContentType()),
 		ContentLength: aws.Int64(size),
@@ -205,13 +232,16 @@ func (s *S3Storage) Put(ctx context.Context, image string, blob *imagor.Blob) er
 	if s.ACL != "" {
 		input.ACL = types.ObjectCannedACL(s.ACL)
 	}
+	if s.Tagging != "" {
+		input.Tagging = aws.String(s.Tagging)
+	}
 	_, err = s.Client.PutObject(ctx, input)
 	return err
 }
 
 // Delete implements imagor.Storage interface
 func (s *S3Storage) Delete(ctx context.Context, image string) error {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return imagor.ErrInvalid
 	}
@@ -224,7 +254,7 @@ func (s *S3Storage) Delete(ctx context.Context, image string) error {
 
 // Stat implements imagor.Storage interface
 func (s *S3Storage) Stat(ctx context.Context, image string) (stat *imagor.Stat, err error) {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return nil, imagor.ErrInvalid
 	}

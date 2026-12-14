@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/TheZeroSlave/zapsentry"
+	"github.com/getsentry/sentry-go"
 	"github.com/kumparan/imagor"
 	"github.com/kumparan/imagor/imagorpath"
 	"github.com/kumparan/imagor/metrics/prometheusmetrics"
 	"github.com/kumparan/imagor/server"
-	"github.com/getsentry/sentry-go"
 	"github.com/peterbourgon/ff/v3"
 	"go.elastic.co/ecszap"
 	"go.uber.org/zap"
@@ -41,7 +41,9 @@ func NewImagor(
 		imagorAutoWebP = fs.Bool("imagor-auto-webp", false,
 			"Output WebP format automatically if browser supports")
 		imagorAutoAVIF = fs.Bool("imagor-auto-avif", false,
-			"Output AVIF format automatically if browser supports (experimental)")
+			"Output AVIF format automatically if browser supports")
+		imagorAutoJXL = fs.Bool("imagor-auto-jxl", false,
+			"Output JPEG XL format automatically if browser supports")
 		imagorAutoJPEG = fs.Bool("imagor-auto-jpeg", false,
 			"Output JPEG format automatically if JPEG or no specific format is requested")
 		imagorRequestTimeout = fs.Duration("imagor-request-timeout",
@@ -70,12 +72,19 @@ func NewImagor(
 			"Check modified time of result image against the source image. This eliminates stale result but require more lookups")
 		imagorDisableErrorBody       = fs.Bool("imagor-disable-error-body", false, "imagor disable response body on error")
 		imagorDisableParamsEndpoint  = fs.Bool("imagor-disable-params-endpoint", false, "imagor disable /params endpoint")
-		imagorResponseRawOnError     = fs.Bool("imagor-response-raw-on-error", false, "imagor response with a raw unprocessed and unchecked source image on error")
+		imagorResponseRawOnError     = fs.Bool("imagor-response-raw-on-error", false, "imagor response with the raw unprocessed source on error, unless it is markup")
 		imagorImageErrorFallback     = fs.String("imagor-image-error-fallback", "", "imagor image error fallback when failed to load from storage, in base64")
 		imagorSignerType             = fs.String("imagor-signer-type", "sha1", "imagor URL signature hasher type: sha1, sha256, sha512")
 		imagorSignerTruncate         = fs.Int("imagor-signer-truncate", 0, "imagor URL signature truncate at length")
 		imagorStoragePathStyle       = fs.String("imagor-storage-path-style", "original", "imagor storage path style: original, digest")
+		imagorStorageSkipPrefixes    = fs.String("imagor-storage-skip-prefixes", "", "Image path prefixes read in place, never saved to imagor Storage (csv)")
 		imagorResultStoragePathStyle = fs.String("imagor-result-storage-path-style", "original", "imagor result storage path style: original, digest, suffix")
+
+		imagorPassthroughFormats = fs.String("imagor-passthrough-formats", "",
+			"Source format served as-is when a request asks for no transformation. Only svg is accepted")
+
+		imagorSanitizeSVG = fs.Bool("imagor-sanitize-svg", true,
+			"Sanitize SVG before serving it through passthrough. Disable only when every source SVG is trusted")
 
 		options, logger, isDebug = applyOptions(fs, cb, append(funcs, baseConfig...)...)
 
@@ -102,6 +111,12 @@ func NewImagor(
 		resultHasher = imagorpath.SizeSuffixResultStorageHasher
 	}
 
+	if *imagorImageErrorFallback != "" {
+		if data, err := imagor.DecodeImageErrorFallback(*imagorImageErrorFallback); err != nil || len(data) == 0 {
+			logger.Fatal("invalid imagor-image-error-fallback: not a base64 image", zap.Error(err))
+		}
+	}
+
 	return imagor.New(append(
 		options,
 		imagor.WithSigner(imagorpath.NewHMACSigner(
@@ -120,6 +135,7 @@ func NewImagor(
 		imagor.WithCacheHeaderNoCache(*imagorCacheHeaderNoCache),
 		imagor.WithAutoWebP(*imagorAutoWebP),
 		imagor.WithAutoAVIF(*imagorAutoAVIF),
+		imagor.WithAutoJXL(*imagorAutoJXL),
 		imagor.WithAutoJPEG(*imagorAutoJPEG),
 		imagor.WithModifiedTimeCheck(*imagorModifiedTimeCheck),
 		imagor.WithDisableErrorBody(*imagorDisableErrorBody),
@@ -127,11 +143,36 @@ func NewImagor(
 		imagor.WithResponseRawOnError(*imagorResponseRawOnError),
 		imagor.WithStoragePathStyle(hasher),
 		imagor.WithResultStoragePathStyle(resultHasher),
+		imagor.WithStorageSkipPrefixes(parseStorageSkipPrefixes(*imagorStorageSkipPrefixes)...),
 		imagor.WithUnsafe(*imagorUnsafe),
+		imagor.WithPassthroughFormats(parsePassthroughFormats(*imagorPassthroughFormats)...),
+		imagor.WithSanitizeSVG(*imagorSanitizeSVG),
 		imagor.WithLogger(logger),
 		imagor.WithDebug(isDebug),
 		imagor.WithImageErrorFallback(*imagorImageErrorFallback),
 	)...)
+}
+
+// parsePassthroughFormats parses the imagor-passthrough-formats csv. An invalid
+// or refused format panics: failing at startup beats serving bytes the operator
+// did not intend to expose.
+func parsePassthroughFormats(s string) []imagor.BlobType {
+	formats, err := imagor.ParsePassthroughFormats(strings.Split(s, ","))
+	if err != nil {
+		panic(err)
+	}
+	return formats
+}
+
+// parseStorageSkipPrefixes parses the imagor-storage-skip-prefixes csv,
+// dropping whitespace and empty entries.
+func parseStorageSkipPrefixes(s string) (prefixes []string) {
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			prefixes = append(prefixes, v)
+		}
+	}
+	return
 }
 
 // CreateServer create server from config flags. Returns nil on version or help command
@@ -166,8 +207,9 @@ func CreateServer(args []string, funcs ...Option) (srv *server.Server) {
 		sentryDsn = fs.String("sentry-dsn", "",
 			"Sentry DSN config")
 
-		prometheusBind = fs.String("prometheus-bind", "", "Specify address and port to enable Prometheus metrics, e.g. :5000, prom:7000")
-		prometheusPath = fs.String("prometheus-path", "/", "Prometheus metrics path")
+		prometheusBind      = fs.String("prometheus-bind", "", "Specify address and port to enable Prometheus metrics, e.g. :5000, prom:7000")
+		prometheusPath      = fs.String("prometheus-path", "/", "Prometheus metrics path")
+		prometheusNamespace = fs.String("prometheus-namespace", prometheusmetrics.DefaultNamespace, "Prometheus metrics namespace")
 	)
 
 	app = NewImagor(fs, func() (*zap.Logger, bool) {
@@ -213,20 +255,21 @@ func CreateServer(args []string, funcs ...Option) (srv *server.Server) {
 				Dsn: *sentryDsn,
 			})
 			if err != nil {
-				fmt.Printf("sentry.Init: %s", err)
+				fmt.Printf("sentry.Init: %s\n", err)
+			} else {
+				// Sentry is flushed on shutdown, see cmd/imagor/main.go.
+				// Add Sentry integration to zap logger
+				core, err := zapsentry.NewCore(zapsentry.Configuration{
+					Level:             zapcore.ErrorLevel, // only log errors or higher levels to Sentry
+					EnableBreadcrumbs: true,               // enable sending breadcrumbs to Sentry
+					BreadcrumbLevel:   zapcore.InfoLevel,  // at what level should we sent breadcrumbs to sentry, this level can't be higher than `Level`
+				}, zapsentry.NewSentryClientFromClient(sentry.CurrentHub().Client()))
+				if err != nil {
+					fmt.Printf("zapsentry integration error: %s\n", err)
+				} else {
+					logger = zapsentry.AttachCoreToLogger(core, logger)
+				}
 			}
-			defer sentry.Flush(2 * time.Second)
-
-			// Add Sentry integration to zap logger
-			core, err := zapsentry.NewCore(zapsentry.Configuration{
-				Level:             zapcore.ErrorLevel, // only log errors or higher levels to Sentry
-				EnableBreadcrumbs: true,               // enable sending breadcrumbs to Sentry
-				BreadcrumbLevel:   zapcore.InfoLevel,  // at what level should we sent breadcrumbs to sentry, this level can't be higher than `Level`
-			}, zapsentry.NewSentryClientFromClient(sentry.CurrentHub().Client()))
-			if err != nil {
-				fmt.Printf("zapsentry integration error: %s", err)
-			}
-			logger = zapsentry.AttachCoreToLogger(core, logger)
 		}
 
 		return logger, *debug
@@ -247,6 +290,7 @@ func CreateServer(args []string, funcs ...Option) (srv *server.Server) {
 		pm = prometheusmetrics.New(
 			prometheusmetrics.WithAddr(*prometheusBind),
 			prometheusmetrics.WithPath(*prometheusPath),
+			prometheusmetrics.WithNamespace(*prometheusNamespace),
 			prometheusmetrics.WithLogger(logger),
 		)
 	}

@@ -1,6 +1,9 @@
 package imagor
 
 import (
+	"encoding/base64"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kumparan/imagor/imagorpath"
@@ -146,6 +149,13 @@ func WithUnsafe(unsafe bool) Option {
 	}
 }
 
+// WithAutoJXL with auto JPEG XL option based on browser Accept header
+func WithAutoJXL(enable bool) Option {
+	return func(app *Imagor) {
+		app.AutoJXL = enable
+	}
+}
+
 // WithAutoWebP with auto WebP option based on browser Accept header
 func WithAutoWebP(enable bool) Option {
 	return func(app *Imagor) {
@@ -153,7 +163,7 @@ func WithAutoWebP(enable bool) Option {
 	}
 }
 
-// WithAutoAVIF experimental with auto AVIF option based on browser Accept header
+// WithAutoAVIF with auto AVIF option based on browser Accept header
 func WithAutoAVIF(enable bool) Option {
 	return func(app *Imagor) {
 		app.AutoAVIF = enable
@@ -164,6 +174,28 @@ func WithAutoAVIF(enable bool) Option {
 func WithAutoJPEG(enable bool) Option {
 	return func(app *Imagor) {
 		app.AutoJPEG = enable
+	}
+}
+
+// WithSanitizeSVG with SVG sanitization option. Enabled by default, an SVG served
+// through passthrough is sanitized first; disabling serves the source byte for
+// byte, so it is only appropriate when every source is trusted.
+func WithSanitizeSVG(enable bool) Option {
+	return func(app *Imagor) {
+		app.SanitizeSVG = enable
+	}
+}
+
+// WithPassthroughFormats with source formats served as-is when a request asks
+// for no transformation. Formats are validated by ParsePassthroughFormats: one
+// that has not been considered (PDF, camera RAW) cannot be passed through.
+//
+// Enabling this changes the result storage key of requests that name no format,
+// so cached rasterized results are not served for requests that now pass
+// through.
+func WithPassthroughFormats(formats ...BlobType) Option {
+	return func(app *Imagor) {
+		app.PassthroughFormats = formats
 	}
 }
 
@@ -227,12 +259,34 @@ func WithStoragePathStyle(hasher imagorpath.StorageHasher) Option {
 	}
 }
 
+// WithStorageSkipPrefixes with image path prefixes read in place option. A
+// loaded image under one of these prefixes is loaded from its origin and never
+// read from or written to Storage. Prefixes match whole path parts; empty
+// prefixes are ignored.
+func WithStorageSkipPrefixes(prefixes ...string) Option {
+	return func(app *Imagor) {
+		app.StorageSkipPrefixes = append(app.StorageSkipPrefixes, prefixes...)
+	}
+}
+
 // WithSigner with URL signature signer option
 func WithSigner(signer imagorpath.Signer) Option {
 	return func(app *Imagor) {
 		if signer != nil {
 			app.Signer = signer
 		}
+	}
+}
+
+func WithGetSigner(fn func(*http.Request) imagorpath.Signer) Option {
+	return func(app *Imagor) {
+		app.GetSigner = fn
+	}
+}
+
+func WithGetResultKey(fn func(*http.Request, imagorpath.Params) string) Option {
+	return func(app *Imagor) {
+		app.GetResultKey = fn
 	}
 }
 
@@ -283,9 +337,27 @@ func WithDetectors(ds ...Detector) Option {
 	}
 }
 
-// WithImageErrorFallback with image error fallback option
+// WithImageErrorFallback with image error fallback option: a base64 image
+// served in place of a source that fails to load. An invalid value disables it;
+// use DecodeImageErrorFallback to check it first.
 func WithImageErrorFallback(base64Image string) Option {
 	return func(app *Imagor) {
+		data, err := DecodeImageErrorFallback(base64Image)
+		if err != nil || len(data) == 0 {
+			app.ImageErrorFallback = ""
+			app.imageErrorFallback = nil
+			return
+		}
 		app.ImageErrorFallback = base64Image
+		app.imageErrorFallback = data
 	}
+}
+
+// DecodeImageErrorFallback decodes an image error fallback value,
+// with or without a data URL prefix.
+func DecodeImageErrorFallback(base64Image string) ([]byte, error) {
+	if _, after, ok := strings.Cut(base64Image, "base64,"); ok {
+		base64Image = after
+	}
+	return base64.StdEncoding.DecodeString(strings.TrimSpace(base64Image))
 }

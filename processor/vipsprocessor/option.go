@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/kumparan/imagor"
 	"go.uber.org/zap"
 )
@@ -82,6 +83,13 @@ func WithStripMetadata(enabled bool) Option {
 	}
 }
 
+// WithStripColorProfile strips embedded ICC color profiles from output images.
+func WithStripColorProfile(enabled bool) Option {
+	return func(v *Processor) {
+		v.StripColorProfile = enabled
+	}
+}
+
 // WithAvifSpeed with avif speed option
 func WithAvifSpeed(avifSpeed int) Option {
 	return func(v *Processor) {
@@ -91,7 +99,28 @@ func WithAvifSpeed(avifSpeed int) Option {
 	}
 }
 
-// WithMaxFilterOps with maximum number of filter operations option
+// WithQuality sets the quality for an output format when the URL has no
+// quality() filter. It applies to the format finally written, after
+// fallback_format. A quality outside 1-100 is ignored.
+func WithQuality(format vips.ImageType, quality int) Option {
+	return func(v *Processor) {
+		if quality >= 1 && quality <= 100 {
+			v.Quality[format] = quality
+		}
+	}
+}
+
+// WithVectorDisableTargets sets the libvips vector target disable bitmask.
+// This matches the semantics of the native VIPS_VECTOR environment variable.
+func WithVectorDisableTargets(targets int64) Option {
+	return func(v *Processor) {
+		v.VectorDisableTargets = targets
+	}
+}
+
+// WithMaxFilterOps bounds the filter operations the processor performs per
+// request, as a safety limit. Filters handled before the dispatch loop, such as
+// format and quality, are not counted. Zero or less means unlimited.
 func WithMaxFilterOps(num int) Option {
 	return func(v *Processor) {
 		if num != 0 {
@@ -191,6 +220,8 @@ func WithMaxResolution(res int) Option {
 // WithForceBmpFallback force with BMP fallback
 func WithForceBmpFallback() Option {
 	return func(v *Processor) {
+		v.forceBmpFallback = true
+		v.directBMP = true
 		v.FallbackFunc = v.bmpFallbackFunc
 	}
 }

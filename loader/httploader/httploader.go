@@ -100,6 +100,7 @@ type HTTPLoader struct {
 	BaseURL *url.URL
 
 	accepts []string
+	client  *http.Client
 }
 
 // New creates HTTPLoader
@@ -113,6 +114,8 @@ func New(options ...Option) *HTTPLoader {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	dialer := &net.Dialer{Control: h.DialControl}
 	transport.DialContext = dialer.DialContext
+	transport.MaxIdleConnsPerHost = 100
+	transport.DisableCompression = true
 	h.Transport = transport
 
 	for _, option := range options {
@@ -127,6 +130,10 @@ func New(options ...Option) *HTTPLoader {
 				h.accepts = append(h.accepts, typ)
 			}
 		}
+	}
+	h.client = &http.Client{
+		Transport:     h.Transport,
+		CheckRedirect: h.checkRedirect,
 	}
 	return h
 }
@@ -144,6 +151,11 @@ func (h *HTTPLoader) parseAndValidateURL(image string) (string, error) {
 	if h.BaseURL != nil {
 		newU := h.BaseURL.JoinPath(u.Path)
 		newU.RawQuery = u.RawQuery
+		// JoinPath resolves dot segments, so the joined path can leave the base;
+		// escaped paths are compared so an a%2Fb segment cannot be split.
+		if !withinBasePath(h.BaseURL.EscapedPath(), newU.EscapedPath()) {
+			return "", imagor.ErrInvalid
+		}
 		image = newU.String()
 		u = newU
 	}
@@ -185,26 +197,22 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 		return nil, err
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
 	if h.MaxAllowedSize > 0 {
 		req, err := h.newRequest(r, http.MethodHead, image)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode < 200 && resp.StatusCode > 206 {
-			return nil, imagor.NewErrorFromStatusCode(resp.StatusCode)
-		}
-		contentLength, _ := strconv.Atoi(resp.Header.Get("Content-Length"))
-		if contentLength > h.MaxAllowedSize {
-			return nil, imagor.ErrMaxSizeExceeded
+		// A refused HEAD falls through to the body limit.
+		if resp.StatusCode >= 200 && resp.StatusCode <= 206 {
+			contentLength, _ := strconv.Atoi(resp.Header.Get("Content-Length"))
+			if contentLength > h.MaxAllowedSize {
+				return nil, imagor.ErrMaxSizeExceeded
+			}
 		}
 	}
 	req, err := h.newRequest(r, http.MethodGet, image)
@@ -214,7 +222,7 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 	var blob *imagor.Blob
 	var once sync.Once
 	blob = imagor.NewBlob(func() (io.ReadCloser, int64, error) {
-		resp, err := client.Do(req)
+		resp, err := h.client.Do(req)
 		if err != nil {
 			if errors.Is(err, ErrUnauthorizedRequest) {
 				err = imagor.NewError(
@@ -248,6 +256,11 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 			body = gzipBody
 			size = 0 // size unknown after decompress
 		}
+		if h.MaxAllowedSize > 0 {
+			// The stream decides: a HEAD length can lie or be missing, and a
+			// gzip body has no size after decompress.
+			body = &maxSizeReader{r: body, max: int64(h.MaxAllowedSize)}
+		}
 		if resp.StatusCode >= 400 {
 			return body, size, imagor.NewErrorFromStatusCode(resp.StatusCode)
 		}
@@ -257,6 +270,29 @@ func (h *HTTPLoader) Get(r *http.Request, image string) (*imagor.Blob, error) {
 		return body, size, nil
 	})
 	return blob, nil
+}
+
+// maxSizeReader errors once a body grows past the configured limit.
+type maxSizeReader struct {
+	r   io.Reader
+	max int64
+	n   int64
+}
+
+func (m *maxSizeReader) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	m.n += int64(n)
+	if m.n > m.max {
+		return n, imagor.ErrMaxSizeExceeded
+	}
+	return n, err
+}
+
+func (m *maxSizeReader) Close() error {
+	if c, ok := m.r.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 func (h *HTTPLoader) newRequest(r *http.Request, method, url string) (*http.Request, error) {
@@ -297,6 +333,88 @@ func (h *HTTPLoader) checkRedirect(r *http.Request, via []*http.Request) error {
 // ErrUnauthorizedRequest unauthorized request error
 var ErrUnauthorizedRequest = errors.New("unauthorized request")
 
+// hasNetworkBlocks reports whether any network restriction is configured.
+func (h *HTTPLoader) hasNetworkBlocks() bool {
+	return h.BlockLoopbackNetworks || h.BlockLinkLocalNetworks ||
+		h.BlockPrivateNetworks || len(h.BlockNetworks) > 0
+}
+
+func dialTargetIPs(addr net.IP) []net.IP {
+	if addr == nil {
+		return nil
+	}
+
+	targets := []net.IP{addr}
+	for _, target := range extractEmbeddedIPv4(addr) {
+		if !target.Equal(addr) {
+			targets = append(targets, target)
+		}
+	}
+
+	return targets
+}
+
+// extractEmbeddedIPv4 returns the IPv4 addresses an IPv6 transition address may
+// carry, so the network blocks also apply to the target behind it.
+func extractEmbeddedIPv4(addr net.IP) []net.IP {
+	v6 := addr.To16()
+	if v6 == nil || addr.To4() != nil || addr.IsUnspecified() || addr.IsLoopback() {
+		return nil
+	}
+
+	// NAT64 well-known prefix 64:ff9b::/96
+	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b &&
+		v6[4] == 0x00 && v6[5] == 0x00 && v6[6] == 0x00 && v6[7] == 0x00 &&
+		v6[8] == 0x00 && v6[9] == 0x00 && v6[10] == 0x00 && v6[11] == 0x00 {
+		return []net.IP{net.IPv4(v6[12], v6[13], v6[14], v6[15])}
+	}
+
+	// NAT64 local-use prefix: the /48, /56, /64 and /96 layouts are all read,
+	// since the address names none and a translator ignores the suffix.
+	if v6[0] == 0x00 && v6[1] == 0x64 && v6[2] == 0xff && v6[3] == 0x9b &&
+		v6[4] == 0x00 && v6[5] == 0x01 {
+		candidates := [][4]byte{{v6[12], v6[13], v6[14], v6[15]}} // /96
+		if v6[8] == 0x00 {                                        // bits 64-71, zero in the /48, /56 and /64 layouts
+			candidates = append(candidates,
+				[4]byte{v6[6], v6[7], v6[9], v6[10]},   // /48
+				[4]byte{v6[7], v6[9], v6[10], v6[11]},  // /56
+				[4]byte{v6[9], v6[10], v6[11], v6[12]}, // /64
+			)
+		}
+		var ips []net.IP
+		for _, v4 := range candidates {
+			// all-zero readings belong to another prefix length
+			if v4 != [4]byte{} {
+				ips = append(ips, net.IPv4(v4[0], v4[1], v4[2], v4[3]))
+			}
+		}
+		if len(ips) == 0 {
+			ips = append(ips, net.IPv4zero)
+		}
+		return ips
+	}
+
+	// 6to4 2002::/16
+	if v6[0] == 0x20 && v6[1] == 0x02 {
+		return []net.IP{net.IPv4(v6[2], v6[3], v6[4], v6[5])}
+	}
+
+	// Teredo 2001:0::/32, the IPv4 client address is XOR'd
+	if v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00 {
+		return []net.IP{net.IPv4(v6[12]^0xff, v6[13]^0xff, v6[14]^0xff, v6[15]^0xff)}
+	}
+
+	// IPv4-translated ::ffff:0:0/96 and IPv4-compatible ::/96, both deprecated
+	if v6[0] == 0x00 && v6[1] == 0x00 && v6[2] == 0x00 && v6[3] == 0x00 &&
+		v6[4] == 0x00 && v6[5] == 0x00 && v6[6] == 0x00 && v6[7] == 0x00 &&
+		v6[10] == 0x00 && v6[11] == 0x00 &&
+		((v6[8] == 0xff && v6[9] == 0xff) || (v6[8] == 0x00 && v6[9] == 0x00)) {
+		return []net.IP{net.IPv4(v6[12], v6[13], v6[14], v6[15])}
+	}
+
+	return nil
+}
+
 // DialControl implements a net.Dialer.Control function which is automatically used with the default http.Transport.
 // If the transport is replaced using the WithTransport option it is up to that
 // transport if the control function is used or not.
@@ -305,19 +423,29 @@ func (h *HTTPLoader) DialControl(network string, address string, conn syscall.Ra
 	if err != nil {
 		return err
 	}
+	// A scoped literal does not parse as an IP; classify the address under it
+	// rather than letting it through unclassified.
+	if zone := strings.LastIndexByte(host, '%'); zone > 0 {
+		host = host[:zone]
+	}
 	addr := net.ParseIP(host)
-	if h.BlockLoopbackNetworks && addr.IsLoopback() {
+	if addr == nil && h.hasNetworkBlocks() {
 		return ErrUnauthorizedRequest
 	}
-	if h.BlockLinkLocalNetworks && (addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast()) {
-		return ErrUnauthorizedRequest
-	}
-	if h.BlockPrivateNetworks && addr.IsPrivate() {
-		return ErrUnauthorizedRequest
-	}
-	for _, network := range h.BlockNetworks {
-		if network.Contains(addr) {
+	for _, target := range dialTargetIPs(addr) {
+		if h.BlockLoopbackNetworks && (target.IsLoopback() || target.IsUnspecified()) {
 			return ErrUnauthorizedRequest
+		}
+		if h.BlockLinkLocalNetworks && (target.IsLinkLocalUnicast() || target.IsLinkLocalMulticast()) {
+			return ErrUnauthorizedRequest
+		}
+		if h.BlockPrivateNetworks && target.IsPrivate() {
+			return ErrUnauthorizedRequest
+		}
+		for _, network := range h.BlockNetworks {
+			if network.Contains(target) {
+				return ErrUnauthorizedRequest
+			}
 		}
 	}
 	return nil
@@ -346,12 +474,7 @@ func (h *HTTPLoader) Stat(ctx context.Context, image string) (*imagor.Stat, erro
 		req.Header.Set(key, value)
 	}
 
-	client := &http.Client{
-		Transport:     h.Transport,
-		CheckRedirect: h.checkRedirect,
-	}
-
-	resp, err := client.Do(req)
+	resp, err := h.client.Do(req)
 	if err != nil {
 		return nil, err
 	}

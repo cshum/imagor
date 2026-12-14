@@ -3,9 +3,9 @@ package gcloudstorage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -59,6 +59,21 @@ func (s *GCloudStorage) resolve(image string) (bucket, key string, ok bool) {
 	return s.Bucket, key, ok
 }
 
+func (s *GCloudStorage) resolveRequest(ctx context.Context, image string) (bucket, key string, ok bool) {
+	if source := imagor.SourceImageKeyFromContext(ctx); source != "" {
+		bucket, _, ok = s.resolve(source)
+		if !ok {
+			return "", "", false
+		}
+		key, ok = s.Path(image)
+		if !ok {
+			return "", "", false
+		}
+		return bucket, key, true
+	}
+	return s.resolve(image)
+}
+
 // pathFromNormalized computes the storage key from an already-slash-prefixed path,
 // applying PathPrefix and BaseDir transformations.
 func (s *GCloudStorage) pathFromNormalized(image string) (string, bool) {
@@ -66,14 +81,17 @@ func (s *GCloudStorage) pathFromNormalized(image string) (string, bool) {
 	if !strings.HasPrefix(image, s.PathPrefix) {
 		return "", false
 	}
-	joinedPath := filepath.Join(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
-	return strings.Trim(joinedPath, "/"), true
+	joinedPath, ok := imagorpath.ConfineJoin(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
+	if !ok {
+		return "", false
+	}
+	return joinedPath, true
 }
 
 // Get implements imagor.Storage interface
 func (s *GCloudStorage) Get(r *http.Request, image string) (imageData *imagor.Blob, err error) {
 	ctx := r.Context()
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return nil, imagor.ErrInvalid
 	}
@@ -86,7 +104,7 @@ func (s *GCloudStorage) Get(r *http.Request, image string) (imageData *imagor.Bl
 		return nil, err
 	}
 	if s.Expiration > 0 {
-		if attrs != nil && time.Now().Sub(attrs.Updated) > s.Expiration {
+		if attrs != nil && time.Since(attrs.Updated) > s.Expiration {
 			return nil, imagor.ErrExpired
 		}
 	}
@@ -123,33 +141,41 @@ func (s *GCloudStorage) Get(r *http.Request, image string) (imageData *imagor.Bl
 
 // Put implements imagor.Storage interface
 func (s *GCloudStorage) Put(ctx context.Context, image string, blob *imagor.Blob) (err error) {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return imagor.ErrInvalid
 	}
-	reader, _, err := blob.NewReader()
+	reader, size, err := blob.NewReader()
 	if err != nil {
 		return err
 	}
-	objectHandle := s.client.Bucket(bucket).Object(image)
-	writer := objectHandle.NewWriter(ctx)
 	defer func() {
 		_ = reader.Close()
-		_ = writer.Close()
 	}()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	objectHandle := s.client.Bucket(bucket).Object(image)
+	writer := objectHandle.NewWriter(ctx)
 	if s.ACL != "" {
 		writer.PredefinedACL = s.ACL
 	}
 	writer.ContentType = blob.ContentType()
-	if _, err = io.Copy(writer, reader); err != nil {
-		return err
+	n, copyErr := io.Copy(writer, reader)
+	if copyErr == nil && size > 0 && n != size {
+		// A short read ends cleanly; only the declared size shows it.
+		copyErr = fmt.Errorf("gcloudstorage: truncated upload, %d of %d bytes", n, size)
 	}
-	return
+	if copyErr != nil {
+		cancel() // Close alone would commit the partial upload.
+		_ = writer.Close()
+		return copyErr
+	}
+	return writer.Close()
 }
 
 // Delete implements imagor.Storage interface
 func (s *GCloudStorage) Delete(ctx context.Context, image string) error {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return imagor.ErrInvalid
 	}
@@ -163,14 +189,16 @@ func (s *GCloudStorage) Path(image string) (string, bool) {
 	if !strings.HasPrefix(image, s.PathPrefix) {
 		return "", false
 	}
-	joinedPath := filepath.Join(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
-	// Google cloud paths don't need to start with "/"
-	return strings.Trim(joinedPath, "/"), true
+	joinedPath, ok := imagorpath.ConfineJoin(s.BaseDir, strings.TrimPrefix(image, s.PathPrefix))
+	if !ok {
+		return "", false
+	}
+	return joinedPath, true
 }
 
 // Stat implements imagor.Storage interface
 func (s *GCloudStorage) Stat(ctx context.Context, image string) (stat *imagor.Stat, err error) {
-	bucket, image, ok := s.resolve(image)
+	bucket, image, ok := s.resolveRequest(ctx, image)
 	if !ok {
 		return nil, imagor.ErrInvalid
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"regexp"
@@ -52,6 +53,8 @@ type Blob struct {
 	newReadSeeker  func() (rs io.ReadSeekCloser, size int64, err error)
 	fanout         bool
 	fanoutInstance *fanoutreader.Fanout
+	readerMu       sync.Mutex
+	initReader     io.ReadCloser
 	once           sync.Once
 	sniffBuf       []byte
 	err            error
@@ -60,6 +63,8 @@ type Blob struct {
 	filepath       string
 	contentType    string
 	memory         *memory
+	isResult       bool // loaded from a result storage
+	isFallback     bool // kumparan: image error fallback, not the requested image
 
 	Header http.Header
 	Stat   *Stat
@@ -125,8 +130,7 @@ func NewBlobFromJsonMarshal(v any) *Blob {
 		blobType: BlobTypeJSON,
 		fanout:   false,
 		newReader: func() (io.ReadCloser, int64, error) {
-			rs := bytes.NewReader(buf)
-			return &readSeekNopCloser{ReadSeeker: rs}, size, err
+			return bytesReadCloser{bytes.NewReader(buf)}, size, err
 		},
 	}
 }
@@ -137,8 +141,7 @@ func NewBlobFromBytes(buf []byte) *Blob {
 	return &Blob{
 		fanout: false,
 		newReader: func() (io.ReadCloser, int64, error) {
-			rs := bytes.NewReader(buf)
-			return &readSeekNopCloser{ReadSeeker: rs}, size, nil
+			return bytesReadCloser{bytes.NewReader(buf)}, size, nil
 		},
 	}
 }
@@ -164,6 +167,10 @@ var webpHeader = []byte("\x57\x45\x42\x50")
 var pngHeader = []byte("\x89\x50\x4E\x47")
 var bmpHeader = []byte("BM")
 var pdfHeader = []byte("\x25\x50\x44\x46")
+
+// utf8BOM is what a byte order mark looks like: some editors and exporters write
+// one, and it is not document content.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // https://github.com/strukturag/libheif/blob/master/libheif/heif.cc
 var ftyp = []byte("ftyp")
@@ -215,7 +222,16 @@ type readSeekNopCloser struct {
 
 func (readSeekNopCloser) Close() error { return nil }
 
-// hybridReadSeeker uses io.ReadCloser and switch to io.ReadSeekCloser only when seeked
+type bytesReadCloser struct {
+	*bytes.Reader
+}
+
+func (bytesReadCloser) Close() error { return nil }
+
+// hybridReadSeeker starts on a shared forward-only reader and only opens a
+// dedicated seekable clone if a caller actually seeks. This keeps the fanout
+// path cheap for read-only consumers while preserving seek support for the
+// rare seeking path on already-seekable sources.
 type hybridReadSeeker struct {
 	reader        io.ReadCloser
 	seeker        io.ReadSeekCloser
@@ -256,8 +272,94 @@ func newEmptyReader() (io.ReadCloser, int64, error) {
 	return &readSeekNopCloser{bytes.NewReader(nil)}, 0, nil
 }
 
+type prefixedReadCloser struct {
+	prefix *bytes.Reader
+	reader io.ReadCloser
+}
+
+func (r *prefixedReadCloser) Read(p []byte) (int, error) {
+	if r.prefix != nil {
+		n, err := r.prefix.Read(p)
+		if err == nil {
+			return n, nil
+		}
+		if err != io.EOF {
+			return n, err
+		}
+		if n > 0 {
+			r.prefix = nil
+			return n, nil
+		}
+		r.prefix = nil
+	}
+	if r.reader == nil {
+		return 0, io.EOF
+	}
+	return r.reader.Read(p)
+}
+
+func (r *prefixedReadCloser) Close() error {
+	if r.reader != nil {
+		return r.reader.Close()
+	}
+	return nil
+}
+
 func (b *Blob) init() {
 	b.once.Do(b.doInit)
+}
+
+func (b *Blob) installFanoutLocked(reader io.ReadCloser, size int64) {
+	fanout := fanoutreader.New(reader, int(size))
+	b.fanoutInstance = fanout
+	b.newReader = func() (io.ReadCloser, int64, error) {
+		return fanout.NewReader(), size, nil
+	}
+	if b.newReadSeeker != nil {
+		// Keep fanout for shared forward reads and only reopen the dedicated
+		// seekable reader if a consumer actually calls Seek.
+		newReadSeeker := b.newReadSeeker
+		b.newReadSeeker = func() (rs io.ReadSeekCloser, _ int64, err error) {
+			return &hybridReadSeeker{
+				reader:        fanout.NewReader(),
+				newReadSeeker: newReadSeeker,
+			}, size, nil
+		}
+	}
+}
+
+func (b *Blob) promoteInitReaderToFanoutLocked() bool {
+	if b.initReader == nil || b.fanoutInstance != nil || b.size <= 0 || b.size >= maxMemorySize {
+		return false
+	}
+	reader := b.initReader
+	if seeker, ok := reader.(io.Seeker); ok {
+		if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+			reader = &prefixedReadCloser{
+				prefix: bytes.NewReader(b.sniffBuf),
+				reader: b.initReader,
+			}
+		}
+	} else {
+		reader = &prefixedReadCloser{
+			prefix: bytes.NewReader(b.sniffBuf),
+			reader: b.initReader,
+		}
+	}
+	b.installFanoutLocked(reader, b.size)
+	b.initReader = nil
+	return true
+}
+
+// setFanout selects whether init should promote the source to a shared fanout reader.
+// It is intended to be set before the blob is initialized.
+func (b *Blob) setFanout(enabled bool) {
+	b.readerMu.Lock()
+	b.fanout = enabled
+	if enabled {
+		b.promoteInitReaderToFanoutLocked()
+	}
+	b.readerMu.Unlock()
 }
 
 func (b *Blob) doInit() {
@@ -292,28 +394,18 @@ func (b *Blob) doInit() {
 	if b.fanout && size > 0 && size < maxMemorySize && err == nil {
 		// use fan-out reader if buf size known and within memory size
 		// otherwise create new readers
-		fanout := fanoutreader.New(reader, int(size))
-		b.fanoutInstance = fanout
-		b.newReader = func() (io.ReadCloser, int64, error) {
-			return fanout.NewReader(), size, nil
-		}
-		reader = fanout.NewReader()
-		if b.newReadSeeker != nil {
-			newReadSeeker := b.newReadSeeker
-			b.newReadSeeker = func() (rs io.ReadSeekCloser, _ int64, err error) {
-				return &hybridReadSeeker{
-					reader:        fanout.NewReader(),
-					newReadSeeker: newReadSeeker,
-				}, size, nil
-			}
-		}
+		b.installFanoutLocked(reader, size)
+		reader = b.fanoutInstance.NewReader()
 	} else {
 		b.fanout = false
+		b.initReader = reader
 	}
 	// sniff first 512 bytes for type sniffing
 	b.sniffBuf = make([]byte, 512)
 	n, err := io.ReadAtLeast(reader, b.sniffBuf, 512)
-	_ = reader.Close()
+	if b.fanout {
+		_ = reader.Close()
+	}
 	if n < 512 {
 		b.sniffBuf = b.sniffBuf[:n]
 	}
@@ -371,49 +463,21 @@ func (b *Blob) doInit() {
 			b.blobType = BlobTypePDF
 		} else if bytes.Equal(b.sniffBuf[:2], bmpHeader) {
 			b.blobType = BlobTypeBMP
+		} else if data := bytes.TrimSpace(bytes.TrimPrefix(
+			svgComment.ReplaceAll(b.sniffBuf, nil), utf8BOM)); svgTagRegex.Match(data) ||
+			svgTagInXMLRegex.Match(data) {
+			// An SVG has no magic bytes to match, so it is recognised by the
+			// document itself - and the bytes decide, so both the type and the name
+			// are set even when a loader named something else. Idea taken from
+			// https://github.com/go-gitea/gitea/blob/58dfaf3a75a097088376a9c221784b3675ac9c48/modules/typesniffer/typesniffer.go#L98-L107
+			b.blobType = BlobTypeSVG
+			b.contentType = "image/svg+xml"
 		}
 	}
 	if b.contentType == "" {
-		switch b.blobType {
-		case BlobTypeJSON:
-			b.contentType = "application/json"
-		case BlobTypeJPEG:
-			b.contentType = "image/jpeg"
-		case BlobTypePNG:
-			b.contentType = "image/png"
-		case BlobTypeGIF:
-			b.contentType = "image/gif"
-		case BlobTypeWEBP:
-			b.contentType = "image/webp"
-		case BlobTypeJXL:
-			b.contentType = "image/jxl"
-		case BlobTypeAVIF:
-			b.contentType = "image/avif"
-		case BlobTypeHEIF:
-			b.contentType = "image/heif"
-		case BlobTypeTIFF:
-			b.contentType = "image/tiff"
-		case BlobTypeJP2:
-			b.contentType = "image/jp2"
-		case BlobTypePDF:
-			b.contentType = "application/pdf"
-		case BlobTypeBMP:
-			b.contentType = "image/bmp"
-		case BlobTypeSVG:
-			b.contentType = "image/svg+xml"
-		case BlobTypeRAF:
-			b.contentType = "image/x-fuji-raf"
-		case BlobTypeORF:
-			b.contentType = "image/x-olympus-orf"
-		case BlobTypeRW2:
-			b.contentType = "image/x-panasonic-rw2"
-		case BlobTypeX3F:
-			b.contentType = "image/x-sigma-x3f"
-		case BlobTypeCR3:
-			b.contentType = "image/x-canon-cr3"
-		case BlobTypeCR2:
-			b.contentType = "image/x-canon-cr2"
-		default:
+		if mt := mimeTypeOf(b.blobType); mt != "" {
+			b.contentType = mt
+		} else {
 			b.contentType = http.DetectContentType(b.sniffBuf)
 		}
 	}
@@ -422,18 +486,6 @@ func (b *Blob) doInit() {
 			if bytes.Equal(b.sniffBuf[:2], jsonPrefix) {
 				b.blobType = BlobTypeJSON
 				b.contentType = "application/json"
-			}
-		}
-		// idea taken from https://github.com/go-gitea/gitea/blob/58dfaf3a75a097088376a9c221784b3675ac9c48/modules/typesniffer/typesniffer.go#L98-L107
-		detectByHTML := strings.HasPrefix(b.contentType, "text/plain") || strings.HasPrefix(b.contentType, "text/html")
-		detectByXML := strings.HasPrefix(b.contentType, "text/xml")
-		if detectByHTML || detectByXML {
-			dataProcessed := svgComment.ReplaceAll(b.sniffBuf, nil)
-			dataProcessed = bytes.TrimSpace(dataProcessed)
-			if (detectByHTML && svgTagRegex.Match(dataProcessed)) ||
-				(detectByXML && svgTagInXMLRegex.Match(dataProcessed)) {
-				b.blobType = BlobTypeSVG
-				b.contentType = "image/svg+xml"
 			}
 		}
 	}
@@ -461,10 +513,62 @@ func (b *Blob) IsRaw() bool {
 	return false
 }
 
+// mimeTypeOf returns the content type of a sniffed blob type.
+func mimeTypeOf(t BlobType) string {
+	switch t {
+	case BlobTypeJSON:
+		return "application/json"
+	case BlobTypeJPEG:
+		return "image/jpeg"
+	case BlobTypePNG:
+		return "image/png"
+	case BlobTypeGIF:
+		return "image/gif"
+	case BlobTypeWEBP:
+		return "image/webp"
+	case BlobTypeJXL:
+		return "image/jxl"
+	case BlobTypeAVIF:
+		return "image/avif"
+	case BlobTypeHEIF:
+		return "image/heif"
+	case BlobTypeTIFF:
+		return "image/tiff"
+	case BlobTypeJP2:
+		return "image/jp2"
+	case BlobTypePDF:
+		return "application/pdf"
+	case BlobTypeBMP:
+		return "image/bmp"
+	case BlobTypeSVG:
+		return "image/svg+xml"
+	case BlobTypeRAF:
+		return "image/x-fuji-raf"
+	case BlobTypeORF:
+		return "image/x-olympus-orf"
+	case BlobTypeRW2:
+		return "image/x-panasonic-rw2"
+	case BlobTypeX3F:
+		return "image/x-sigma-x3f"
+	case BlobTypeCR3:
+		return "image/x-canon-cr3"
+	case BlobTypeCR2:
+		return "image/x-canon-cr2"
+	}
+	return ""
+}
+
 // BlobType returns BlobType
 func (b *Blob) BlobType() BlobType {
 	b.init()
 	return b.blobType
+}
+
+// SniffedContentType returns the content type of the bytes, ignoring what a
+// loader may have claimed.
+func (b *Blob) SniffedContentType() string {
+	b.init()
+	return mimeTypeOf(b.blobType)
 }
 
 // Sniff returns first 512 bytes of blob data for type sniffing
@@ -513,65 +617,129 @@ func (b *Blob) NewReader() (reader io.ReadCloser, size int64, err error) {
 	if b.newReader == nil {
 		return nil, 0, b.err
 	}
+	b.readerMu.Lock()
+	if b.initReader != nil {
+		if seeker, ok := b.initReader.(io.Seeker); ok {
+			if _, err = seeker.Seek(0, io.SeekStart); err == nil {
+				reader = b.initReader
+			} else {
+				reader = &prefixedReadCloser{
+					prefix: bytes.NewReader(b.sniffBuf),
+					reader: b.initReader,
+				}
+			}
+		} else {
+			reader = &prefixedReadCloser{
+				prefix: bytes.NewReader(b.sniffBuf),
+				reader: b.initReader,
+			}
+		}
+		b.initReader = nil
+		size = b.size
+		b.readerMu.Unlock()
+		return reader, size, b.err
+	}
+	b.readerMu.Unlock()
 	return b.newReader()
 }
 
-// NewReadSeeker create read seeker if reader supports seek,
-// or attempts to simulate seek using memory or temp file buffer
+// NewReadSeeker creates a seekable reader for the blob.
+//
+// If the source already supports seek, it is reused directly. Otherwise imagor
+// chooses between the async in-memory seeker for small known-size sources and
+// the original buffered seekstream fallback for large or unknown-size sources.
 func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	b.init()
 	if b.newReadSeeker != nil {
+		b.readerMu.Lock()
+		if rs, ok := b.initReader.(io.ReadSeekCloser); ok {
+			if _, err := rs.Seek(0, io.SeekStart); err == nil {
+				b.initReader = nil
+				b.readerMu.Unlock()
+				return rs, b.size, b.err
+			}
+		}
+		b.readerMu.Unlock()
 		return b.newReadSeeker()
 	}
-	// if source not seekable, simulate seek with seek stream
+	// For non-seekable sources, simulate seek over the existing reader rather than
+	// reopening upstream. The async path is the fast path for small known-size
+	// sources; temp-file-backed seekstream remains the safe fallback.
 	reader, size, err := b.NewReader()
 	if err != nil {
 		return nil, size, err
 	}
-	var buffer seekstream.Buffer
 	if size > 0 && size < maxMemorySize {
-		// in memory buffer if size is known and less then 100mb
-		buffer = seekstream.NewMemoryBuffer(size)
-	} else {
+		return seekstream.NewAsync(reader, size), size, nil
+	}
+	var buffer seekstream.Buffer
+	if size <= 0 || size >= maxMemorySize {
 		// otherwise temp file buffer
 		buffer, err = seekstream.NewTempFileBuffer("", "imagor-")
 		if err != nil {
 			return nil, size, err
 		}
+	} else {
+		buffer = seekstream.NewMemoryBuffer(size)
 	}
 	return seekstream.New(reader, buffer), size, err
 }
 
-// ReadAll real all bytes from Blob
+// maxGrowHint caps what a read pre-allocates from a declared size.
+const maxGrowHint = 1 << 20
+
+// ReadAll reads all bytes from Blob.
 func (b *Blob) ReadAll() ([]byte, error) {
+	return b.readAll(-1)
+}
+
+// ReadAllLimit reads at most max bytes from Blob; a negative max reads without limit.
+func (b *Blob) ReadAllLimit(max int64) ([]byte, error) {
+	return b.readAll(max)
+}
+
+func (b *Blob) readAll(max int64) ([]byte, error) {
 	b.init()
 	if b.blobType == BlobTypeEmpty {
 		return nil, b.err
 	}
 	reader, size, err := b.NewReader()
-	if reader != nil {
-		defer func() {
-			_ = reader.Close()
-		}()
-		if size > 0 {
-			buf := make([]byte, size)
-			s := int(size)
-			n, err2 := io.ReadAtLeast(reader, buf, s)
-			if n < s {
-				buf = buf[:n]
-			}
-			if err != nil {
-				return buf, err
-			}
-			return buf, err2
-		}
-		buf, err2 := io.ReadAll(reader)
-		if err != nil {
-			return buf, err
-		}
-		return buf, err2
+	if reader == nil {
+		return nil, err
 	}
-	return nil, err
+	defer func() {
+		_ = reader.Close()
+	}()
+	var buf bytes.Buffer
+	if size > 0 {
+		hint := size
+		if hint > maxGrowHint {
+			hint = maxGrowHint
+		}
+		buf.Grow(int(hint))
+	}
+	var src io.Reader = reader
+	if max >= 0 {
+		limit := max
+		if limit < math.MaxInt64 {
+			limit++
+		}
+		src = io.LimitReader(reader, limit)
+	}
+	n, copyErr := io.Copy(&buf, src)
+	if max >= 0 && n > max {
+		return nil, ErrMaxSizeExceeded
+	}
+	if err != nil {
+		return buf.Bytes(), err
+	}
+	if copyErr != nil {
+		return buf.Bytes(), copyErr
+	}
+	if size > 0 && n < size {
+		return buf.Bytes(), io.ErrUnexpectedEOF
+	}
+	return buf.Bytes(), nil
 }
 
 // Err returns Blob error

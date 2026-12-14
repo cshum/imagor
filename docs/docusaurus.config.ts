@@ -3,14 +3,17 @@ import type { Config } from "@docusaurus/types";
 import type * as Preset from "@docusaurus/preset-classic";
 
 const config: Config = {
-  title: "imagor",
-  tagline: "Fast, secure image processing server and Go library",
+  title: "imagor docs",
+  tagline: "Fast, secure libvips-based image processing server and Go library",
   favicon: "img/icon.png",
 
   // Set the production url of your site here
   url: "https://docs.imagor.net",
   // Set the /<baseUrl>/ pathname under which your site is served
   baseUrl: "/",
+
+  // Cloudflare Pages serves directory URLs; keep generated links in the same form
+  trailingSlash: true,
 
   // GitHub pages deployment config.
   organizationName: "cshum",
@@ -49,28 +52,51 @@ const config: Config = {
           routeBasePath: "/",
         },
         blog: false,
+        sitemap: {
+          ignorePatterns: ["/search", "/404.html"],
+          createSitemapItems: async ({
+            defaultCreateSitemapItems,
+            ...rest
+          }) => {
+            const items = await defaultCreateSitemapItems(rest);
+
+            return items.filter((item) => !item.url.includes("/category/"));
+          },
+        },
         theme: {
           customCss: "./src/css/custom.css",
-        },
-        gtag: {
-          trackingID: "G-JJR6HR323W",
-          anonymizeIP: true,
         },
       } satisfies Preset.Options,
     ],
   ],
 
-  themes: ["@docusaurus/theme-mermaid"],
+  themes: [
+    "@docusaurus/theme-mermaid",
+    [
+      require.resolve("@easyops-cn/docusaurus-search-local"),
+      {
+        hashed: true,
+        indexBlog: false,
+        docsRouteBasePath: "/",
+      },
+    ],
+  ],
 
   themeConfig: {
+    image: "img/icon.png",
+    metadata: [
+      {
+        property: "og:site_name",
+        content: "imagor docs",
+      },
+      {
+        name: "twitter:card",
+        content: "summary",
+      },
+    ],
     navbar: {
       title: "imagor",
       items: [
-        {
-          href: "https://imagor.net",
-          label: "imagor.net",
-          position: "left",
-        },
         {
           type: "dropdown",
           label: "Ecosystem",
@@ -78,21 +104,25 @@ const config: Config = {
           items: [
             {
               label: "imagor",
-              href: "https://github.com/cshum/imagor",
-            },
-            {
-              label: "imagor Studio",
-              href: "https://imagor.net",
+              to: "/",
             },
             {
               label: "imagorvideo",
-              href: "https://github.com/cshum/imagorvideo",
+              to: "/imagorvideo",
             },
             {
               label: "imagorface",
-              href: "https://github.com/cshum/imagorface",
+              to: "/imagorface",
+            },
+            {
+              label: "Imagor Studio",
+              href: "https://studio.imagor.net",
             },
           ],
+        },
+        {
+          type: "search",
+          position: "right",
         },
         {
           href: "https://github.com/cshum/imagor",
@@ -103,6 +133,7 @@ const config: Config = {
           href: "https://github.com/sponsors/cshum",
           label: "Sponsor",
           position: "right",
+          className: "navbar-sponsor-button",
         },
       ],
     },
@@ -110,23 +141,44 @@ const config: Config = {
       style: "dark",
       links: [
         {
+          title: "Docs",
+          items: [
+            {
+              label: "Getting Started",
+              to: "/",
+            },
+            {
+              label: "Benchmarks",
+              to: "/benchmarks",
+            },
+            {
+              label: "Image Endpoint",
+              to: "/image-endpoint",
+            },
+            {
+              label: "Configuration",
+              to: "/configuration",
+            },
+          ],
+        },
+        {
           title: "Ecosystem",
           items: [
             {
               label: "imagor",
-              href: "https://github.com/cshum/imagor",
-            },
-            {
-              label: "imagor Studio",
-              href: "https://imagor.net",
+              to: "/",
             },
             {
               label: "imagorvideo",
-              href: "https://github.com/cshum/imagorvideo",
+              to: "/imagorvideo",
             },
             {
               label: "imagorface",
-              href: "https://github.com/cshum/imagorface",
+              to: "/imagorface",
+            },
+            {
+              label: "Imagor Studio",
+              href: "https://studio.imagor.net",
             },
           ],
         },
@@ -138,18 +190,33 @@ const config: Config = {
               href: "https://github.com/cshum/imagor",
             },
             {
+              label: "Sponsor",
+              href: "https://github.com/sponsors/cshum",
+            },
+            {
               label: "Docker Hub",
               href: "https://hub.docker.com/r/shumc/imagor",
+            },
+            {
+              label: "Consulting",
+              to: "/consulting",
             },
           ],
         },
       ],
-      copyright: `Copyright © ${new Date().getFullYear()} Adrian Shum.`,
+      copyright: `Copyright © ${new Date().getFullYear()} <a href="https://cshum.com">Adrian C. Shum</a>`,
     },
     prism: {
       theme: prismThemes.github,
       darkTheme: prismThemes.dracula,
-      additionalLanguages: ["bash", "yaml", "docker", "go", "javascript"],
+      additionalLanguages: [
+        "bash",
+        "yaml",
+        "docker",
+        "go",
+        "javascript",
+        "php",
+      ],
     },
   } satisfies Preset.ThemeConfig,
 };

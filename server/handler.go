@@ -34,7 +34,7 @@ func (s *Server) panicHandler(next http.Handler) http.Handler {
 				if !ok {
 					err = fmt.Errorf("%v", rvr)
 				}
-				s.Logger.Error("panic", zap.Error(err))
+				s.Logger.Error("panic", zap.Error(err), zap.Stack("stack"))
 				w.WriteHeader(http.StatusInternalServerError)
 				writeJSON(w, r, errResp{
 					Message: err.Error(),

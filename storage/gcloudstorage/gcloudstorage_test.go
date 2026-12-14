@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"testing"
 	"time"
 
 	"cloud.google.com/go/storage"
-	"github.com/kumparan/imagor"
 	"github.com/fsouza/fake-gcs-server/fakestorage"
+	"github.com/kumparan/imagor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
@@ -75,6 +76,18 @@ func TestGCloudStorage_Path(t *testing.T) {
 			baseDir:    "/home/imagor",
 			baseURI:    "/foo",
 			image:      "/fooo/bar",
+			expectedOk: false,
+		},
+		{
+			name:       "dot segments cannot leave the base dir",
+			baseDir:    "home/imagor",
+			image:      "../other/photo.jpg",
+			expectedOk: false,
+		},
+		{
+			name:       "dot segments inside the base dir are refused",
+			baseDir:    "home/imagor",
+			image:      "sub/../photo.jpg",
 			expectedOk: false,
 		},
 	}
@@ -408,6 +421,68 @@ func TestWildcardBucket_CRUD(t *testing.T) {
 	assert.Equal(t, imagor.ErrNotFound, err)
 }
 
+func TestWildcardBucket_ResultCRUDUsesSourceBucket(t *testing.T) {
+	_, client := fakeGCSServer(t, "bucket-a", "bucket-b")
+
+	ctx := context.Background()
+	r := (&http.Request{}).WithContext(ctx)
+	s := New(client, "*")
+	resultKey := "/1600x0/filters:format(webp)/bucket-b/images/photo.jpg"
+	sourceKey := "/bucket-b/images/photo.jpg"
+	ctx = imagor.ContextWithSourceImageKey(ctx, sourceKey)
+	r = r.WithContext(ctx)
+	bucket, storedKey, ok := s.resolveRequest(ctx, resultKey)
+	require.True(t, ok)
+	assert.Equal(t, "bucket-b", bucket)
+
+	require.NoError(t, s.Put(ctx, resultKey, imagor.NewBlobFromBytes([]byte("result-b"))))
+
+	b, err := s.Get(r, resultKey)
+	require.NoError(t, err)
+	buf, err := b.ReadAll()
+	require.NoError(t, err)
+	assert.Equal(t, "result-b", string(buf))
+
+	attrs, err := client.Bucket(bucket).Object(storedKey).Attrs(ctx)
+	require.NoError(t, err)
+	assert.NotNil(t, attrs)
+
+	require.NoError(t, s.Delete(ctx, resultKey))
+	_, err = client.Bucket(bucket).Object(storedKey).Attrs(ctx)
+	require.Error(t, err)
+}
+
+func TestWildcardBucket_ResolveRequest(t *testing.T) {
+	s := New(nil, "*", WithPathPrefix("/cache"))
+
+	t.Run("falls back to image path without source context", func(t *testing.T) {
+		bucket, key, ok := s.resolveRequest(context.Background(), "/bucket-a/cache/result.webp")
+		require.True(t, ok)
+		assert.Equal(t, "bucket-a", bucket)
+		assert.Equal(t, "result.webp", key)
+	})
+
+	t.Run("uses source path from context", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "/bucket-b/cache/source/image.jpg")
+		bucket, key, ok := s.resolveRequest(ctx, "/cache/processed/result.webp")
+		require.True(t, ok)
+		assert.Equal(t, "bucket-b", bucket)
+		assert.Equal(t, "processed/result.webp", key)
+	})
+
+	t.Run("fails when source path in context is invalid", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "invalid-source")
+		_, _, ok := s.resolveRequest(ctx, "/cache/processed/result.webp")
+		assert.False(t, ok)
+	})
+
+	t.Run("fails when result key does not match path prefix", func(t *testing.T) {
+		ctx := imagor.ContextWithSourceImageKey(context.Background(), "/bucket-b/cache/source/image.jpg")
+		_, _, ok := s.resolveRequest(ctx, "/other/processed/result.webp")
+		assert.False(t, ok)
+	})
+}
+
 func TestGCloudStorage_GzipContentEncoding(t *testing.T) {
 	// Test that gzip-compressed objects don't cause fanout buffer size issues
 
@@ -460,4 +535,70 @@ func TestGCloudStorage_GzipContentEncoding(t *testing.T) {
 
 	// The key fix is that content is fully readable despite size mismatch
 	// (the fanout optimization is disabled internally for gzip content)
+}
+
+type erroringReader struct {
+	data  []byte
+	err   error
+	after int
+	read  int
+}
+
+func (e *erroringReader) Read(p []byte) (int, error) {
+	if e.read >= e.after {
+		return 0, e.err
+	}
+	if len(p) > e.after-e.read {
+		p = p[:e.after-e.read]
+	}
+	n := copy(p, e.data[e.read:e.after])
+	e.read += n
+	return n, nil
+}
+
+func TestPutAbortsOnReaderError(t *testing.T) {
+	srv, err := fakestorage.NewServerWithOptions(fakestorage.Options{
+		InitialObjects: []fakestorage.Object{{
+			ObjectAttrs: fakestorage.ObjectAttrs{BucketName: "test", Name: "placeholder"},
+			Content:     []byte(""),
+		}},
+		NoListener: true,
+	})
+	require.NoError(t, err)
+	defer srv.Stop()
+
+	client, err := storage.NewClient(context.Background(), option.WithHTTPClient(srv.HTTPClient()))
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := context.Background()
+	s := New(client, "test", WithPathPrefix("/foo"))
+
+	require.NoError(t, s.Put(ctx, "/foo/keep", imagor.NewBlobFromBytes([]byte("previous"))))
+
+	body := bytes.Repeat([]byte("x"), 4096)
+	failing := func() *imagor.Blob {
+		// large enough to sniff, then the source fails halfway through
+		return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+			return io.NopCloser(&erroringReader{
+				data:  body,
+				after: 2048,
+				err:   io.ErrUnexpectedEOF,
+			}), int64(len(body)), nil
+		})
+	}
+
+	// the truncation is reported rather than committed as a short object.
+	// (fakestorage finalises on request end, so it cannot show the abort that a
+	// cancelled context performs against real GCS.)
+	// Either the source error or the size check reports it; either way the
+	// upload is abandoned rather than committed short.
+	require.Error(t, s.Put(ctx, "/foo/keep", failing()))
+
+	// A reader that ends cleanly early is only visible through the declared
+	// size: the copy reports no error at all.
+	shortEOF := imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(bytes.NewReader(body[:2048])), int64(len(body)), nil
+	})
+	require.Error(t, s.Put(ctx, "/foo/short", shortEOF))
 }

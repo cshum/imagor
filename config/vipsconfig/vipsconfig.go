@@ -3,6 +3,7 @@ package vipsconfig
 import (
 	"flag"
 
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/kumparan/imagor"
 	"github.com/kumparan/imagor/processor/vipsprocessor"
 	"go.uber.org/zap"
@@ -18,7 +19,7 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 		vipsDisableFilters = fs.String("vips-disable-filters", "",
 			"VIPS disable filters by csv e.g. blur,watermark,rgb")
 		vipsMaxFilterOps = fs.Int("vips-max-filter-ops", -1,
-			"VIPS maximum number of filter operations allowed. Set -1 for unlimited")
+			"VIPS maximum number of filter operations per request. Set -1 for unlimited")
 		vipsConcurrency = fs.Int("vips-concurrency", 1,
 			"VIPS concurrency. Set -1 to be the number of CPU cores")
 		vipsMaxCacheFiles = fs.Int("vips-max-cache-files", 0,
@@ -35,10 +36,22 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 			"VIPS max image resolution")
 		vipsMozJPEG = fs.Bool("vips-mozjpeg", false,
 			"VIPS enable maximum compression with MozJPEG. Requires mozjpeg to be installed")
-		vipsAvifSpeed = fs.Int("vips-avif-speed", 5,
-			"VIPS avif speed, the lowest is at 0 and the fastest is at 9 (Default 5).")
+		vipsAvifSpeed = fs.Int("vips-avif-speed", 8,
+			"VIPS avif speed, the lowest is at 0 and the fastest is at 9 (Default 8).")
+		vipsJpegQuality = fs.Int("vips-jpeg-quality", 0,
+			"VIPS JPEG quality 1-100 when no quality is requested")
+		vipsWebpQuality = fs.Int("vips-webp-quality", 0,
+			"VIPS WebP quality 1-100 when no quality is requested")
+		vipsAvifQuality = fs.Int("vips-avif-quality", 0,
+			"VIPS AVIF quality 1-100 when no quality is requested")
+		vipsJxlQuality = fs.Int("vips-jxl-quality", 0,
+			"VIPS JPEG XL quality 1-100 when no quality is requested")
+		vipsVector = fs.Int64("vips-vector", 0,
+			"VIPS vector target disable bitmask. Matches the native libvips VIPS_VECTOR environment variable semantics")
 		vipsDetectorProbeSize = fs.Int("vips-detector-probe-size", 400,
 			"VIPS detector probe size: maximum dimension of the downscaled probe image used for smart crop region detection. Lower values are faster, higher values improve detection of small regions (default 400)")
+		vipsStripColorProfile = fs.Bool("vips-strip-color-profile", false,
+			"VIPS strips embedded ICC color profiles from the resulting image while preserving other metadata")
 		vipsStripMetadata = fs.Bool("vips-strip-metadata", false,
 			"VIPS strips all metadata from the resulting image")
 		vipsUnlimited = fs.Bool("vips-unlimited", false,
@@ -71,7 +84,13 @@ func WithVips(fs *flag.FlagSet, cb func() (*zap.Logger, bool)) imagor.Option {
 			vipsprocessor.WithMaxResolution(*vipsMaxResolution),
 			vipsprocessor.WithMozJPEG(*vipsMozJPEG),
 			vipsprocessor.WithAvifSpeed(*vipsAvifSpeed),
+			vipsprocessor.WithQuality(vips.ImageTypeJpeg, *vipsJpegQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeWebp, *vipsWebpQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeAvif, *vipsAvifQuality),
+			vipsprocessor.WithQuality(vips.ImageTypeJxl, *vipsJxlQuality),
+			vipsprocessor.WithVectorDisableTargets(*vipsVector),
 			vipsprocessor.WithDetectorProbeSize(*vipsDetectorProbeSize),
+			vipsprocessor.WithStripColorProfile(*vipsStripColorProfile),
 			vipsprocessor.WithStripMetadata(*vipsStripMetadata),
 			vipsprocessor.WithUnlimited(*vipsUnlimited),
 			vipsprocessor.WithCacheSize(*vipsCacheSize),

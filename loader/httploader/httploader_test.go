@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -308,6 +309,16 @@ func TestBlockNetworks(t *testing.T) {
 		opt  Option
 	}{
 		{
+			name: "loopback unspecified ipv4",
+			addr: "0.0.0.0:8080",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "loopback unspecified ipv6",
+			addr: "[::]:8080",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
 			name: "link local",
 			addr: "169.254.5.8:2000",
 			opt:  WithBlockLinkLocalNetworks(true),
@@ -316,6 +327,131 @@ func TestBlockNetworks(t *testing.T) {
 			name: "private",
 			addr: "10.0.4.3:1000",
 			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "private nat64",
+			addr: "[64:ff9b::a00:403]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "private 6to4",
+			addr: "[2002:a00:403::]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "loopback teredo",
+			addr: "[2001:0:4136:e378:8000:63bf:80ff:fffe]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "link local nat64",
+			addr: "[64:ff9b::a9fe:101]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private nat64 local-use pl96 low octets",
+			addr: "[64:ff9b:1::a00:0]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "loopback nat64 local-use pl96 low octets",
+			addr: "[64:ff9b:1::7f00:0]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "link local nat64 local-use non-zero suffix",
+			addr: "[64:ff9b:1:a9fe:a9:fe00:808:808]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private nat64 local-use non-zero suffix",
+			addr: "[64:ff9b:1:a00:4:300:101:101]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "unspecified nat64 local-use",
+			addr: "[64:ff9b:1::]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "private nat64 local-use pl96",
+			addr: "[64:ff9b:1::a00:403]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "loopback nat64 local-use pl96",
+			addr: "[64:ff9b:1::7f00:1]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "link local nat64 local-use pl96",
+			addr: "[64:ff9b:1::a9fe:a9fe]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private nat64 local-use pl48",
+			addr: "[64:ff9b:1:a00:4:300::]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "loopback nat64 local-use pl48",
+			addr: "[64:ff9b:1:7f00:0:100::]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "link local nat64 local-use pl48",
+			addr: "[64:ff9b:1:a9fe:a9:fe00::]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private nat64 local-use pl56",
+			addr: "[64:ff9b:1:a:0:403::]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "link local nat64 local-use pl56",
+			addr: "[64:ff9b:1:a9:fe:a9fe::]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private nat64 local-use pl64",
+			addr: "[64:ff9b:1:0:a:4:300:0]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "loopback nat64 local-use pl64",
+			addr: "[64:ff9b:1:0:7f:0:100:0]:1000",
+			opt:  WithBlockLoopbackNetworks(true),
+		},
+		{
+			name: "link local nat64 local-use pl64",
+			addr: "[64:ff9b:1:0:a9:fea9:fe00:0]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "private ipv4-compatible",
+			addr: "[::a00:403]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "private ipv4-translated",
+			addr: "[::ffff:0:a00:403]:1000",
+			opt:  WithBlockPrivateNetworks(true),
+		},
+		{
+			name: "link local ipv4-translated",
+			addr: "[::ffff:0:a9fe:a9fe]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "link local with zone",
+			addr: "[fe80::1%eth0]:1000",
+			opt:  WithBlockLinkLocalNetworks(true),
+		},
+		{
+			name: "unparseable host",
+			addr: "not-an-ip:1000",
+			opt:  WithBlockLoopbackNetworks(true),
 		},
 	} {
 		t.Run(v.name, func(t *testing.T) {
@@ -326,6 +462,52 @@ func TestBlockNetworks(t *testing.T) {
 			assert.ErrorContains(t, err, "unauthorized request")
 		})
 	}
+
+	t.Run("public transition addresses allowed", func(t *testing.T) {
+		loader := New(
+			WithBlockLoopbackNetworks(true),
+			WithBlockLinkLocalNetworks(true),
+			WithBlockPrivateNetworks(true),
+		)
+		for _, addr := range []string{
+			"[64:ff9b::808:808]:1000",
+			"[64:ff9b:1::808:808]:1000",
+			"[64:ff9b:1:808:8:800::]:1000",
+			"[64:ff9b:1:8:8:808::]:1000",
+			"[64:ff9b:1:0:8:808:800:0]:1000",
+			"[64:ff9b:1::101:101]:1000",
+			"[64:ff9b:1:101:1:100::]:1000",
+			"[64:ff9b:1:1:1:101::]:1000",
+			"[64:ff9b:1:0:1:101:100:0]:1000",
+			"[::ffff:0:808:808]:1000",
+			"[::808:808]:1000",
+			"[2002:808:808::]:1000",
+			"[2606:4700:4700::1111]:1000",
+		} {
+			assert.NoError(t, loader.DialControl("tcp", addr, nil), addr)
+		}
+	})
+
+	t.Run("unspecified and loopback carry no embedded ipv4", func(t *testing.T) {
+		_, network, err := net.ParseCIDR("0.0.0.0/8")
+		assert.NoError(t, err)
+		loader := New(WithBlockNetworks(network))
+		for _, addr := range []string{"[::]:1000", "[::1]:1000"} {
+			assert.NoError(t, loader.DialControl("tcp", addr, nil), addr)
+		}
+	})
+
+	t.Run("unspecified allowed when loopback blocking disabled", func(t *testing.T) {
+		loader := New()
+		err := loader.DialControl("tcp", "0.0.0.0:8080", nil)
+		assert.NoError(t, err)
+
+		err = loader.DialControl("tcp", "[::]:8080", nil)
+		assert.NoError(t, err)
+
+		err = loader.DialControl("tcp", "not-an-ip:8080", nil)
+		assert.NoError(t, err)
+	})
 }
 
 func TestWithDefaultScheme(t *testing.T) {
@@ -421,6 +603,54 @@ func TestWithBaseURL(t *testing.T) {
 			result: "not found",
 			err:    "imagor: 404 Not Found",
 		},
+	})
+
+	t.Run("dot segments cannot leave the base path", func(t *testing.T) {
+		trans := testTransport{
+			"https://foo.com/bar.org/some/path/ping.jpg": "pong",
+			"https://foo.com/other/ping.jpg":             "escaped",
+		}
+		loader := New(
+			WithBaseURL("https://foo.com/bar.org"),
+			WithTransport(trans),
+		)
+		for _, target := range []string{
+			"../../../other/ping.jpg",
+			"some/path/../../../other/ping.jpg",
+			"..%2f..%2fother/ping.jpg",
+		} {
+			req, err := http.NewRequest(http.MethodGet, "https://foo.com", nil)
+			assert.NoError(t, err)
+			_, err = loader.Get(req, target)
+			assert.ErrorContains(t, err, "invalid", target)
+		}
+		req, err := http.NewRequest(http.MethodGet, "https://foo.com", nil)
+		assert.NoError(t, err)
+		blob, err := loader.Get(req, "some/path/ping.jpg")
+		assert.NoError(t, err)
+		b, err := blob.ReadAll()
+		assert.NoError(t, err)
+		assert.Equal(t, "pong", string(b))
+
+		// a base segment that is escaped stays opaque
+		loader = New(
+			WithBaseURL("https://foo.com/a%2Fb"),
+			WithTransport(testTransport{
+				"https://foo.com/a%2Fb/x.jpg":  "pong",
+				"https://foo.com/a/b/evil.jpg": "escaped",
+			}),
+		)
+		req, err = http.NewRequest(http.MethodGet, "https://foo.com", nil)
+		assert.NoError(t, err)
+		_, err = loader.Get(req, "../a/b/evil.jpg")
+		assert.ErrorContains(t, err, "invalid")
+		req, err = http.NewRequest(http.MethodGet, "https://foo.com", nil)
+		assert.NoError(t, err)
+		blob, err = loader.Get(req, "x.jpg")
+		assert.NoError(t, err)
+		b, err = blob.ReadAll()
+		assert.NoError(t, err)
+		assert.Equal(t, "pong", string(b))
 	})
 }
 
@@ -631,6 +861,103 @@ func TestWithMaxAllowedSize(t *testing.T) {
 			target: ts.URL,
 			err:    "imagor: 400 maximum size exceeded",
 		},
+	})
+
+	t.Run("no content-length on HEAD", func(t *testing.T) {
+		body := make([]byte, 1024)
+		rand.Read(body)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusNotFound) // no Content-Length
+				return
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(body)
+		}))
+		defer ts.Close()
+
+		loader := New(WithMaxAllowedSize(512))
+		req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+		assert.NoError(t, err)
+		blob, err := loader.Get(req, ts.URL)
+		assert.NoError(t, err)
+		_, err = blob.ReadAll()
+		assert.ErrorContains(t, err, "maximum size exceeded")
+	})
+
+	t.Run("head unsupported falls back to the body limit", func(t *testing.T) {
+		body := make([]byte, 1024)
+		rand.Read(body)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(body)
+		}))
+		defer ts.Close()
+
+		loader := New(WithMaxAllowedSize(2048))
+		req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+		assert.NoError(t, err)
+		blob, err := loader.Get(req, ts.URL)
+		assert.NoError(t, err)
+		b, err := blob.ReadAll()
+		assert.NoError(t, err)
+		assert.Len(t, b, 1024)
+	})
+
+	t.Run("gzip body expands past the limit", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write(make([]byte, 1<<20))
+		assert.NoError(t, zw.Close())
+		gz := buf.Bytes()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(gz)
+			}
+		}))
+		defer ts.Close()
+
+		loader := New(
+			WithMaxAllowedSize(4096), // larger than the compressed body
+			WithForwardHeaders("Accept-Encoding"),
+		)
+		req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+		assert.NoError(t, err)
+		req.Header.Set("Accept-Encoding", "gzip")
+		blob, err := loader.Get(req, ts.URL)
+		assert.NoError(t, err)
+		_, err = blob.ReadAll()
+		assert.ErrorContains(t, err, "maximum size exceeded")
+	})
+
+	t.Run("body under the limit is unaffected", func(t *testing.T) {
+		body := make([]byte, 1024)
+		rand.Read(body)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(body)
+			}
+		}))
+		defer ts.Close()
+
+		loader := New(WithMaxAllowedSize(1024)) // exactly the size
+		req, err := http.NewRequest(http.MethodGet, ts.URL, nil)
+		assert.NoError(t, err)
+		blob, err := loader.Get(req, ts.URL)
+		assert.NoError(t, err)
+		b, err := blob.ReadAll()
+		assert.NoError(t, err)
+		assert.Len(t, b, 1024)
 	})
 }
 
@@ -951,4 +1278,22 @@ func TestHTTPLoader_StatWithAllowedSources(t *testing.T) {
 		assert.Equal(t, imagor.ErrSourceNotAllowed, err)
 		assert.Nil(t, stat)
 	})
+}
+
+func TestDefaultTransportAndClientReuse(t *testing.T) {
+	loader := New()
+	transport, ok := loader.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Equal(t, 100, transport.MaxIdleConnsPerHost)
+	assert.True(t, transport.DisableCompression)
+	require.NotNil(t, loader.client)
+	assert.Same(t, transport, loader.client.Transport)
+
+	custom := New(WithTransport(testTransport{"https://foo.bar/baz.jpg": "ok"}))
+	r := httptest.NewRequest(http.MethodGet, "https://example.com/imagor", nil)
+	b, err := custom.Get(r, "https://foo.bar/baz.jpg")
+	require.NoError(t, err)
+	buf, err := b.ReadAll()
+	require.NoError(t, err)
+	assert.Equal(t, "ok", string(buf))
 }

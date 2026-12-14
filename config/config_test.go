@@ -33,6 +33,7 @@ func TestDefault(t *testing.T) {
 	assert.Empty(t, app.ProcessConcurrency)
 	assert.Empty(t, app.BaseParams)
 	assert.False(t, app.ModifiedTimeCheck)
+	assert.False(t, app.AutoJXL)
 	assert.False(t, app.AutoWebP)
 	assert.False(t, app.AutoAVIF)
 	assert.False(t, app.AutoJPEG)
@@ -42,9 +43,16 @@ func TestDefault(t *testing.T) {
 	assert.Equal(t, time.Hour*24, app.CacheHeaderSWR)
 	assert.Empty(t, app.ResultStorages)
 	assert.Empty(t, app.Storages)
+	assert.Empty(t, app.StorageSkipPrefixes)
 	loader := app.Loaders[0].(*httploader.HTTPLoader)
 	assert.Empty(t, loader.BaseURL)
 	assert.Equal(t, "https", loader.DefaultScheme)
+}
+
+func TestStorageSkipPrefixes(t *testing.T) {
+	srv := CreateServer([]string{"-imagor-storage-skip-prefixes", "museado/, nara ,,"})
+	app := srv.App.(*imagor.Imagor)
+	assert.Equal(t, []string{"museado/", "nara"}, app.StorageSkipPrefixes)
 }
 
 func TestBasic(t *testing.T) {
@@ -55,6 +63,7 @@ func TestBasic(t *testing.T) {
 		"-port", "2345",
 		"-imagor-secret", "foo",
 		"-imagor-unsafe",
+		"-imagor-auto-jxl",
 		"-imagor-auto-webp",
 		"-imagor-auto-avif",
 		"-imagor-auto-jpeg",
@@ -80,6 +89,7 @@ func TestBasic(t *testing.T) {
 	assert.Equal(t, ":2345", srv.Addr)
 	assert.True(t, app.Debug)
 	assert.True(t, app.Unsafe)
+	assert.True(t, app.AutoJXL)
 	assert.True(t, app.AutoWebP)
 	assert.True(t, app.AutoAVIF)
 	assert.True(t, app.AutoJPEG)
@@ -214,11 +224,13 @@ func TestPrometheusBind(t *testing.T) {
 		"-bind", ":2345",
 		"-prometheus-bind", ":6789",
 		"-prometheus-path", "/myprom",
+		"-prometheus-namespace", "custom",
 	})
 	assert.Equal(t, ":2345", srv.Addr)
 	pm := srv.Metrics.(*prometheusmetrics.PrometheusMetrics)
-	assert.Equal(t, pm.Path, "/myprom")
-	assert.Equal(t, pm.Addr, ":6789")
+	assert.Equal(t, "/myprom", pm.Path)
+	assert.Equal(t, "custom", pm.Namespace)
+	assert.Equal(t, ":6789", pm.Addr)
 }
 
 func TestUploadLoader(t *testing.T) {

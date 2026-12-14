@@ -2,21 +2,28 @@ package vipsprocessor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/kumparan/imagor"
-	"github.com/cshum/vipsgen/vips"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
 
-// FilterFunc filter handler function
-type FilterFunc func(ctx context.Context, img *vips.Image, load imagor.LoadFunc, args ...string) (err error)
+// FilterFunc filter handler function.
+//
+// processed reports whether the filter recognised its arguments and performed the
+// operation; false means it declined and left the image unchanged, whether from
+// missing or invalid arguments, a documented no-op, or a missing dependency such
+// as no configured Detector.
+type FilterFunc func(ctx context.Context, img *vips.Image, load imagor.LoadFunc, args ...string) (processed bool, err error)
 
 // FilterMap filter handler map
 type FilterMap map[string]FilterFunc
@@ -26,27 +33,30 @@ var processorCount int
 
 // Processor implements imagor.Processor interface
 type Processor struct {
-	Filters            FilterMap
-	FallbackFunc       FallbackFunc
-	Detectors          []imagor.Detector
-	DetectorProbeSize  int
-	DisableBlur        bool
-	DisableFilters     []string
-	MaxFilterOps       int
-	Logger             *zap.Logger
-	Concurrency        int
-	MaxCacheFiles      int
-	MaxCacheMem        int
-	MaxCacheSize       int
-	MaxWidth           int
-	MaxHeight          int
-	MaxResolution      int
-	MaxAnimationFrames int
-	MozJPEG            bool
-	StripMetadata      bool
-	AvifSpeed          int
-	Unlimited          bool
-	Debug              bool
+	Filters              FilterMap
+	FallbackFunc         FallbackFunc
+	Detectors            []imagor.Detector
+	DetectorProbeSize    int
+	DisableBlur          bool
+	DisableFilters       []string
+	MaxFilterOps         int
+	Logger               *zap.Logger
+	Concurrency          int
+	MaxCacheFiles        int
+	MaxCacheMem          int
+	MaxCacheSize         int
+	MaxWidth             int
+	MaxHeight            int
+	MaxResolution        int
+	MaxAnimationFrames   int
+	MozJPEG              bool
+	StripColorProfile    bool
+	StripMetadata        bool
+	AvifSpeed            int
+	Quality              map[vips.ImageType]int
+	VectorDisableTargets int64
+	Unlimited            bool
+	Debug                bool
 
 	// Image cache settings
 	CacheSize      int64
@@ -55,10 +65,13 @@ type Processor struct {
 	CacheTTL       time.Duration
 	CacheFormat    imagor.BlobType // BlobTypeMemory (default, raw pixels), BlobTypeWEBP, BlobTypePNG
 
-	disableFilters map[string]bool
-	cache          *imageCache
-	cacheSF        singleflight.Group
-	hasDcrawload   bool
+	disableFilters   map[string]bool
+	cache            *imageCache
+	cacheSF          singleflight.Group
+	hasDcrawload     bool
+	hasMagickload    bool
+	directBMP        bool
+	forceBmpFallback bool
 }
 
 // NewProcessor create Processor
@@ -70,6 +83,8 @@ func NewProcessor(options ...Option) *Processor {
 		Concurrency:        1,
 		MaxFilterOps:       -1,
 		MaxAnimationFrames: -1,
+		AvifSpeed:          8,
+		Quality:            map[vips.ImageType]int{},
 		Logger:             zap.NewNop(),
 		disableFilters:     map[string]bool{},
 		CacheMaxWidth:      2400,
@@ -84,6 +99,7 @@ func NewProcessor(options ...Option) *Processor {
 		"label":            label,
 		"text":             text,
 		"grayscale":        grayscale,
+		"invert":           invert,
 		"brightness":       brightness,
 		"background_color": backgroundColor,
 		"contrast":         contrast,
@@ -120,6 +136,17 @@ func NewProcessor(options ...Option) *Processor {
 	return v
 }
 
+func (v *Processor) vipsConfig() *vips.Config {
+	return &vips.Config{
+		MaxCacheFiles:        v.MaxCacheFiles,
+		MaxCacheMem:          v.MaxCacheMem,
+		MaxCacheSize:         v.MaxCacheSize,
+		ConcurrencyLevel:     v.Concurrency,
+		VectorEnabled:        true,
+		VectorDisableTargets: v.VectorDisableTargets,
+	}
+}
+
 // Startup implements imagor.Processor interface
 func (v *Processor) Startup(ctx context.Context) error {
 	processorLock.Lock()
@@ -142,20 +169,19 @@ func (v *Processor) Startup(ctx context.Context) error {
 				v.Logger.Warn(domain, zap.String("log", msg))
 			}, vips.LogLevelError)
 		}
-		vips.Startup(&vips.Config{
-			MaxCacheFiles:    v.MaxCacheFiles,
-			MaxCacheMem:      v.MaxCacheMem,
-			MaxCacheSize:     v.MaxCacheSize,
-			ConcurrencyLevel: v.Concurrency,
-		})
+		vips.Startup(v.vipsConfig())
 	}
 	v.hasDcrawload = vips.HasOperation("dcrawload_source")
 	if v.hasDcrawload {
 		v.Logger.Debug("dcrawload support enabled")
 	}
+	v.hasMagickload = vips.HasOperation("magickload_buffer")
 	if v.FallbackFunc == nil {
-		if vips.HasOperation("magickload_buffer") {
-			v.FallbackFunc = bufferFallbackFunc
+		v.directBMP = true
+		if v.hasMagickload {
+			v.FallbackFunc = func(blob *imagor.Blob, options *vips.LoadOptions) (*vips.Image, error) {
+				return bufferFallbackFunc(blob, options, v.fallbackBufferLimit())
+			}
 			v.Logger.Debug("source fallback", zap.String("fallback", "magickload_buffer"))
 		} else {
 			v.FallbackFunc = v.bmpFallbackFunc
@@ -203,6 +229,22 @@ func (v *Processor) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+func (v *Processor) newSourceReaderFromBlob(blob *imagor.Blob) (io.ReadCloser, error) {
+	reader, _, err := blob.NewReadSeeker()
+	return reader, err
+}
+
+func (v *Processor) newSourceFromBlob(ctx context.Context, blob *imagor.Blob) (*vips.Source, error) {
+	reader, err := v.newSourceReaderFromBlob(blob)
+	if err != nil {
+		return nil, err
+	}
+	src := vips.NewSource(reader)
+	trackSourceRead(ctx, src)
+	contextDefer(ctx, src.Close)
+	return src, nil
+}
+
 func (v *Processor) newImageFromBlob(
 	ctx context.Context, blob *imagor.Blob, options *vips.LoadOptions,
 ) (*vips.Image, error) {
@@ -215,6 +257,9 @@ func (v *Processor) newImageFromBlob(
 		if err != nil {
 			return nil, err
 		}
+		// libvips reads buf lazily and the Copy below drops it; the cache may
+		// evict it, so pin it to the request like the sources.
+		contextDefer(ctx, func() { runtime.KeepAlive(buf) })
 		// NewImageFromMemory assigns VIPS_INTERPRETATION_MULTIBAND by default.
 		// Cached raw-pixel blobs were normalized to sRGB on write, so restore
 		if bands >= 3 {
@@ -247,12 +292,16 @@ func (v *Processor) newImageFromBlob(
 		}
 		// dcrawload failed — it's a real TIFF or unsupported, proceed with normal loading
 	}
-	reader, _, err := blob.NewReader()
+	if blob.BlobType() == imagor.BlobTypeBMP && v.directBMP {
+		img, err := v.loadImageFromBMPBlob(ctx, blob)
+		if !errors.Is(err, errUnsupportedBMP) || !v.hasMagickload || v.forceBmpFallback {
+			return img, err
+		}
+	}
+	src, err := v.newSourceFromBlob(ctx, blob)
 	if err != nil {
 		return nil, err
 	}
-	src := vips.NewSource(reader)
-	contextDefer(ctx, src.Close)
 	img, err := vips.NewImageFromSource(src, options)
 	if err != nil && v.FallbackFunc != nil {
 		src.Close()
@@ -263,13 +312,11 @@ func (v *Processor) newImageFromBlob(
 
 // dcrawloadFromBlob loads a RAW camera image using vips_dcrawload_source.
 func (v *Processor) dcrawloadFromBlob(ctx context.Context, blob *imagor.Blob) (*vips.Image, error) {
-	reader, _, err := blob.NewReader()
+	src, err := v.newSourceFromBlob(ctx, blob)
 	if err != nil {
 		return nil, err
 	}
-	src := vips.NewSource(reader)
-	contextDefer(ctx, src.Close)
-	img, err := vips.NewDcrawloadSource(src, vips.DefaultDcrawloadSourceOptions())
+	img, err := vips.NewDcrawloadSource(src, nil)
 	if err != nil {
 		src.Close()
 		return nil, err
@@ -277,29 +324,39 @@ func (v *Processor) dcrawloadFromBlob(ctx context.Context, blob *imagor.Blob) (*
 	return img, nil
 }
 
-func newThumbnailFromBlob(
+func (v *Processor) newThumbnailFromBlob(
 	ctx context.Context, blob *imagor.Blob,
 	width, height int, crop vips.Interesting, size vips.Size, options *vips.LoadOptions,
 ) (*vips.Image, error) {
 	if blob == nil || blob.IsEmpty() {
 		return nil, imagor.ErrNotFound
 	}
-	reader, _, err := blob.NewReader()
+	src, err := v.newSourceFromBlob(ctx, blob)
 	if err != nil {
 		return nil, err
 	}
-	src := vips.NewSource(reader)
-	contextDefer(ctx, src.Close)
 	var optionString string
+	failOn := vips.FailOnNone
 	if options != nil {
 		optionString = options.OptionString()
+		failOn = options.FailOn
 	}
 	return vips.NewThumbnailSource(src, width, &vips.ThumbnailSourceOptions{
 		Height:       height,
 		Crop:         crop,
 		Size:         size,
 		OptionString: optionString,
+		FailOn:       failOn,
 	})
+}
+
+// loadFailOn refuses a truncated source rather than grey-filling it.
+// bmpload has no fail_on option.
+func loadFailOn(blob *imagor.Blob) vips.FailOn {
+	if blob != nil && blob.BlobType() == imagor.BlobTypeBMP {
+		return vips.FailOnNone
+	}
+	return vips.FailOnTruncated
 }
 
 // unlimitedSupportedByLoader returns true only for blob types whose libvips
@@ -325,11 +382,19 @@ func (v *Processor) NewThumbnail(
 	if dpi > 0 {
 		options.Dpi = dpi
 	}
+	if blob != nil {
+		switch blob.BlobType() {
+		case imagor.BlobTypeAVIF, imagor.BlobTypeHEIF:
+			options.Thumbnail = true
+		}
+	}
 	options.Unlimited = v.Unlimited && unlimitedSupportedByLoader(blob)
+	options.FailOn = loadFailOn(blob)
 	var err error
 	var img *vips.Image
 	if isMultiPage(blob, n, page) {
 		applyMultiPageOptions(options, n, page)
+		options.Access = vips.AccessSequential
 		if crop == vips.InterestingNone || size == vips.SizeForce {
 			if img, err = v.newImageFromBlob(ctx, blob, options); err != nil {
 				return nil, WrapErr(err)
@@ -364,14 +429,104 @@ func (v *Processor) NewThumbnail(
 		}
 	} else {
 		switch blob.BlobType() {
-		case imagor.BlobTypeJPEG, imagor.BlobTypeGIF, imagor.BlobTypeWEBP:
-			// only allow real thumbnail for jpeg gif webp
-			img, err = newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+		case imagor.BlobTypeJPEG:
+			img, err = v.newJpegThumbnail(ctx, blob, width, height, crop, size, options)
+		case imagor.BlobTypeWEBP:
+			// Use libvips thumbnail-source loaders when the format supports it.
+			img, err = v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+		case imagor.BlobTypeGIF, imagor.BlobTypeAVIF, imagor.BlobTypeHEIF:
+			// No shrink-on-load: check the declared size, and ask for the main
+			// image rather than an embedded thumbnail.
+			options.Thumbnail = false
+			fallthrough
 		default:
+			options.Access = vips.AccessSequential
 			img, err = v.newThumbnailFallback(ctx, blob, width, height, crop, size, options)
 		}
 	}
 	return v.CheckResolution(img, WrapErr(err))
+}
+
+// newJpegThumbnail decodes with libjpeg DCT shrink whenever the downscale allows
+// it, where libvips thumbnail would keep a 2x margin. UltraHDR and anything not
+// worth shrinking stay on the thumbnail-source path, which scales the gain map.
+func (v *Processor) newJpegThumbnail(
+	ctx context.Context, blob *imagor.Blob, width, height int, crop vips.Interesting, size vips.Size, options *vips.LoadOptions,
+) (*vips.Image, error) {
+	img, err := v.newImageFromBlob(ctx, blob, &vips.LoadOptions{
+		FailOn: options.FailOn, Unlimited: options.Unlimited, Access: vips.AccessSequential,
+	})
+	if err != nil || img.Format() != vips.ImageTypeJpeg {
+		if img != nil {
+			img.Close()
+		}
+		return v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+	}
+	srcW, srcH := img.Width(), img.PageHeight()
+	orientation := img.Orientation()
+	img.Close()
+	if orientation >= 5 && orientation <= 8 {
+		srcW, srcH = srcH, srcW
+	}
+	shrink := calcJpegShrink(srcW, srcH, width, height, crop, size)
+	if shrink == 1 {
+		return v.newThumbnailFromBlob(ctx, blob, width, height, crop, size, options)
+	}
+	src, err := v.newSourceFromBlob(ctx, blob)
+	if err != nil {
+		return nil, err
+	}
+	var access vips.Access
+	if orientation <= 1 && crop != vips.InterestingAttention {
+		access = vips.AccessSequential
+	}
+	if img, err = vips.NewJpegloadSource(src, &vips.JpegloadSourceOptions{
+		Shrink: shrink, Access: access, FailOn: options.FailOn, Unlimited: options.Unlimited,
+	}); err != nil {
+		return nil, err
+	}
+	if crop == vips.InterestingNone && size != vips.SizeForce {
+		scale := 1 / math.Max(shrinkFactor(srcW, width), shrinkFactor(srcH, height))
+		width = max(1, int(math.Round(float64(srcW)*scale)))
+		height = max(1, int(math.Round(float64(srcH)*scale)))
+		size = vips.SizeForce
+	}
+	if err = img.ThumbnailImage(width, &vips.ThumbnailImageOptions{
+		Height: height, Size: size, Crop: crop,
+	}); err != nil {
+		img.Close()
+		return nil, err
+	}
+	return img, nil
+}
+
+// calcJpegShrink returns the libjpeg DCT shrink that keeps the decoded image
+// at least as large as the thumbnail of a srcW x srcH image.
+func calcJpegShrink(srcW, srcH, width, height int, crop vips.Interesting, size vips.Size) int {
+	if size == vips.SizeUp {
+		return 1
+	}
+	wFactor, hFactor := shrinkFactor(srcW, width), shrinkFactor(srcH, height)
+	factor := math.Max(wFactor, hFactor)
+	if (crop != vips.InterestingNone || size == vips.SizeForce) && wFactor > 0 && hFactor > 0 {
+		factor = math.Min(wFactor, hFactor)
+	}
+	switch {
+	case factor >= 16:
+		return 8
+	case factor >= 4.5:
+		return 4
+	case factor >= 2:
+		return 2
+	}
+	return 1
+}
+
+func shrinkFactor(src, target int) float64 {
+	if target <= 0 {
+		return 0
+	}
+	return float64(src) / float64(target)
 }
 
 func (v *Processor) newThumbnailFallback(
@@ -396,6 +551,7 @@ func (v *Processor) NewImage(ctx context.Context, blob *imagor.Blob, n, page int
 		options.Dpi = dpi
 	}
 	options.Unlimited = v.Unlimited && unlimitedSupportedByLoader(blob)
+	options.FailOn = loadFailOn(blob)
 	if isMultiPage(blob, n, page) {
 		applyMultiPageOptions(options, n, page)
 		img, err := v.CheckResolution(v.newImageFromBlob(ctx, blob, options))
@@ -430,6 +586,9 @@ func (v *Processor) Thumbnail(
 
 // FocalThumbnail handles thumbnail with custom focal point
 func (v *Processor) FocalThumbnail(img *vips.Image, w, h int, imgAspect, fx, fy float64) (err error) {
+	if err = attachGainmap(img); err != nil {
+		return
+	}
 	if float64(w)/float64(h) > imgAspect {
 		if err = img.ThumbnailImage(w, &vips.ThumbnailImageOptions{
 			Height: v.MaxHeight, Crop: vips.InterestingNone,
@@ -448,6 +607,9 @@ func (v *Processor) FocalThumbnail(img *vips.Image, w, h int, imgAspect, fx, fy 
 	top = float64(img.PageHeight())*fy - float64(h)/2
 	left = math.Max(0, math.Min(left, float64(img.Width()-w)))
 	top = math.Max(0, math.Min(top, float64(img.PageHeight()-h)))
+	if err = cropGainmap(img, int(left), int(top), w, h); err != nil {
+		return
+	}
 	return img.ExtractAreaMultiPage(int(left), int(top), w, h)
 }
 
@@ -495,7 +657,30 @@ func (v *Processor) CheckResolution(img *vips.Image, err error) (*vips.Image, er
 }
 
 func isMultiPage(blob *imagor.Blob, n, page int) bool {
-	return blob != nil && (blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) && ((n != 1 && n != 0) || (page != 1 && page != 0))
+	if blob == nil || !(blob.SupportsAnimation() || blob.BlobType() == imagor.BlobTypePDF) {
+		return false
+	}
+	if page != 1 && page != 0 {
+		return true
+	}
+	if n == 1 || n == 0 {
+		return false
+	}
+	return blob.BlobType() != imagor.BlobTypeWEBP || !isStaticWebP(blob.Sniff())
+}
+
+// isStaticWebP reports whether a RIFF/WEBP header has no animation flag (RFC 9649).
+func isStaticWebP(b []byte) bool {
+	if len(b) < 21 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+		return false
+	}
+	switch string(b[12:16]) {
+	case "VP8 ", "VP8L":
+		return true
+	case "VP8X":
+		return b[20]&0x02 == 0
+	}
+	return false
 }
 
 func applyMultiPageOptions(params *vips.LoadOptions, n, page int) {

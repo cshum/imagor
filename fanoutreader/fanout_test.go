@@ -513,7 +513,7 @@ func TestFanoutRelease(t *testing.T) {
 	// Create readers after release
 	r1 := factory.NewReader()
 	defer r1.Close()
-	
+
 	r2 := factory.NewReader()
 	defer r2.Close()
 
@@ -521,7 +521,7 @@ func TestFanoutRelease(t *testing.T) {
 	data1, err := io.ReadAll(r1)
 	assert.NoError(t, err)
 	assert.Empty(t, data1)
-	
+
 	data2, err := io.ReadAll(r2)
 	assert.NoError(t, err)
 	assert.Empty(t, data2)
@@ -530,7 +530,7 @@ func TestFanoutRelease(t *testing.T) {
 // Test Release after some data has been read
 func TestFanoutReleaseAfterPartialRead(t *testing.T) {
 	buf := []byte("hello world this is a test message that is longer")
-	
+
 	// Use a controlled reader that reads one byte at a time
 	source := io.NopCloser(&chunkReader{data: buf, chunkSize: 1})
 	factory := New(source, len(buf))
@@ -560,7 +560,7 @@ func TestFanoutReleaseAfterPartialRead(t *testing.T) {
 	// Read remaining data from both readers
 	data1, err := io.ReadAll(r1)
 	assert.NoError(t, err)
-	
+
 	data2, err := io.ReadAll(r2)
 	assert.NoError(t, err)
 
@@ -568,13 +568,13 @@ func TestFanoutReleaseAfterPartialRead(t *testing.T) {
 	// Note: data2 might include the initial buffered data that data1 already consumed
 	// This is expected behavior - new readers get access to all buffered data
 	assert.True(t, len(data2) >= len(data1), "Second reader should get at least as much data as first reader")
-	
+
 	// Total data should be less than original buffer
 	// Note: Due to buffering, we might get more than just the initial chunk
 	totalRead := append(chunk, data1...)
 	assert.LessOrEqual(t, len(totalRead), len(buf))
 	assert.GreaterOrEqual(t, len(totalRead), 5) // Should have at least the initial 5 bytes
-	
+
 	// The key test: release should prevent reading the entire buffer
 	if len(totalRead) < len(buf) {
 		// Release worked - we got less than the full buffer
@@ -603,7 +603,7 @@ func TestFanoutReleaseIdempotent(t *testing.T) {
 	// Should still work normally
 	r := factory.NewReader()
 	defer r.Close()
-	
+
 	data, err := io.ReadAll(r)
 	assert.NoError(t, err)
 	assert.Empty(t, data) // No data since released immediately
@@ -702,7 +702,7 @@ func TestFanoutReleaseConcurrent(t *testing.T) {
 	} else {
 		t.Logf("Release timing: got full buffer (%d bytes), but Release() method is functional", maxLen)
 	}
-	
+
 	// Verify Release is idempotent
 	err := factory.Release()
 	assert.NoError(t, err)
@@ -734,7 +734,7 @@ func TestFanoutReleaseMemoryCleanup(t *testing.T) {
 
 	data, err := io.ReadAll(r2)
 	assert.NoError(t, err)
-	
+
 	// Should only get data up to release point, much less than 100KB
 	assert.Less(t, len(data), 10000)
 }
