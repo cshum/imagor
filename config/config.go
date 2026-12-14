@@ -252,7 +252,8 @@ func CreateServer(args []string, funcs ...Option) (srv *server.Server) {
 
 		if len(*sentryDsn) > 0 {
 			err = sentry.Init(sentry.ClientOptions{
-				Dsn: *sentryDsn,
+				Dsn:     *sentryDsn,
+				Release: "imagor@" + imagor.Version,
 			})
 			if err != nil {
 				fmt.Printf("sentry.Init: %s\n", err)

@@ -462,8 +462,14 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 	if app.GetResultKey != nil {
 		resultKey = app.GetResultKey(r, p)
 	}
+	// kumparan: set when a filter image (watermark, image()) was replaced by the
+	// fallback image, so the composed result is not cached under the real key.
+	var loadedFallback atomic.Bool
 	load := func(image string) (*Blob, error) {
 		blob, _, err := app.loadStorage(r, image, false)
+		if blob != nil && blob.isFallback {
+			loadedFallback.Store(true)
+		}
 		return blob, err
 	}
 	var isLeader atomic.Bool
@@ -563,8 +569,9 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 				storageKey = app.StoragePathStyle.Hash(p.Image)
 			}
 			go func(ctx context.Context, blob *Blob) {
+				defer close(doneSave)
+				defer app.recoverLog("save-source", storageKey)
 				app.saveWithErrorHandling(ctx, app.Storages, storageKey, blob)
-				close(doneSave)
 			}(ctx, blob)
 		}
 		if isBlobEmpty(blob) && !isColorImage(p.Image) {
@@ -623,6 +630,9 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 		if shouldSave {
 			// make sure storage saved before response and result storage
 			<-doneSave
+		}
+		if loadedFallback.Load() {
+			isFallback = true
 		}
 		if isFallback && blob != nil {
 			blob.isFallback = true
@@ -1007,6 +1017,7 @@ func (app *Imagor) saveWithErrorHandling(ctx context.Context, storages []Storage
 		wg.Add(1)
 		go func(storage Storage) {
 			defer wg.Done()
+			defer app.recoverLog("save", key)
 			if err := storage.Put(ctx, key, blob); err != nil {
 				app.Logger.Warn("save", zap.String("key", key), zap.Error(err))
 			} else if app.Debug {
@@ -1015,6 +1026,15 @@ func (app *Imagor) saveWithErrorHandling(ctx context.Context, storages []Storage
 		}(storage)
 	}
 	wg.Wait()
+}
+
+// recoverLog recovers a panic in a background goroutine, which would otherwise
+// take the whole process down, and logs it with its stack.
+func (app *Imagor) recoverLog(op, key string) {
+	if rvr := recover(); rvr != nil {
+		app.Logger.Error("panic", zap.String("op", op), zap.String("key", key),
+			zap.Any("panic", rvr), zap.Stack("stack"))
+	}
 }
 
 func (app *Imagor) del(ctx context.Context, storages []Storage, key string) {
@@ -1029,6 +1049,7 @@ func (app *Imagor) del(ctx context.Context, storages []Storage, key string) {
 		wg.Add(1)
 		go func(storage Storage) {
 			defer wg.Done()
+			defer app.recoverLog("delete", key)
 			if err := storage.Delete(ctx, key); err != nil {
 				app.Logger.Warn("delete", zap.String("key", key), zap.Error(err))
 			} else if app.Debug {
@@ -1066,6 +1087,16 @@ func (app *Imagor) suppress(
 	}
 	var isCanceled atomic.Bool
 	ch := app.g.DoChan(key, func() (v interface{}, err error) {
+		// kumparan: singleflight.DoChan re-panics on a new goroutine, which no
+		// handler can recover and so takes the whole process down. Report the
+		// panic as an internal error of this request instead.
+		defer func() {
+			if rvr := recover(); rvr != nil {
+				app.Logger.Error("panic", zap.String("key", key),
+					zap.Any("panic", rvr), zap.Stack("stack"))
+				v, err = nil, ErrInternal
+			}
+		}()
 		v, err = fn(context.WithValue(ctx, suppressKey{key}, true), cb)
 		if errors.Is(err, context.Canceled) {
 			app.g.Forget(key)
