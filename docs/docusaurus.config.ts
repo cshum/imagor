@@ -53,7 +53,7 @@ const config: Config = {
         },
         blog: false,
         sitemap: {
-          ignorePatterns: ["/search", "/404.html"],
+          ignorePatterns: ["/search", "/search/", "/404.html"],
           createSitemapItems: async ({
             defaultCreateSitemapItems,
             ...rest

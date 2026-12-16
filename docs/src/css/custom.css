@@ -316,6 +316,7 @@ a:hover {
 
 .benchmark-chart-card {
   min-width: 0;
+  min-height: 290px;
 }
 
 @media (min-width: 996px) {

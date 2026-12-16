@@ -1,6 +1,7 @@
 ---
 title: "Benchmarks"
-description: "imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large across JPEG, PNG, WebP, and AVIF."
+sidebar_label: "Benchmarks"
+description: "Benchmark throughput for imagor, a libvips image processing server, across JPEG, PNG, WebP, and AVIF on AWS EC2 c7i.large, with methodology and notes."
 keywords:
   - imagor benchmarks
   - imagor vs imgproxy
@@ -41,7 +42,7 @@ export const faqSchema = {
     },
     {
       '@type': 'Question',
-      name: 'How were the imagor benchmarks run?',
+      name: 'How were these benchmarks run?',
       acceptedAnswer: {
         '@type': 'Answer',
         text: 'The benchmarks ran on AWS EC2 c7i.large using a 512x512 resize workload with 2 virtual users for 5 minutes per format. Full summaries are published in the image-servers-benchmark repository.',
@@ -49,7 +50,7 @@ export const faqSchema = {
     },
     {
       '@type': 'Question',
-      name: 'Are the benchmark results reproducible?',
+      name: 'Are the results reproducible?',
       acceptedAnswer: {
         '@type': 'Answer',
         text: 'Yes. The setup and committed result summaries are public in the image-servers-benchmark repository.',
@@ -63,7 +64,11 @@ export const articleSchema = {
   '@type': 'TechArticle',
   headline: 'imagor benchmarks: performance vs imgproxy and thumbor',
   description:
-    'imagor 1.10.8 benchmark results comparing imagor vs imgproxy and thumbor on AWS EC2 c7i.large across JPEG, PNG, WebP, and AVIF.',
+    'Benchmark throughput for imagor, a libvips image processing server, across JPEG, PNG, WebP, and AVIF on AWS EC2 c7i.large, with methodology and notes.',
+  url: 'https://docs.imagor.net/benchmarks/',
+  datePublished: '2026-05-28',
+  dateModified: '2026-12-16',
+  image: 'https://docs.imagor.net/img/icon.png',
   author: {
     '@type': 'Organization',
     name: 'imagor',
@@ -72,7 +77,7 @@ export const articleSchema = {
     '@type': 'Organization',
     name: 'imagor',
   },
-  mainEntityOfPage: 'https://docs.imagor.net/benchmarks',
+  mainEntityOfPage: 'https://docs.imagor.net/benchmarks/',
   about: ['imagor', 'libvips', 'imgproxy', 'thumbor', 'image processing benchmarks'],
 };
 
@@ -94,9 +99,9 @@ export const articleSchema = {
   <script type="application/ld+json">{JSON.stringify(articleSchema)}</script>
 </Head>
 
-# Benchmarks
+# imagor performance benchmarks
 
-imagor is one of the fastest image processing servers available. It uses [vipsgen](https://github.com/cshum/vipsgen), a generated Go binding for [libvips](https://github.com/libvips/libvips), together with a streamed Go request pipeline.
+imagor is an open-source Go image processing server built on [libvips](https://github.com/libvips/libvips). It uses [vipsgen](https://github.com/cshum/vipsgen) for direct Go bindings and a streamed request pipeline to limit memory copies. These benchmarks measure resize and thumbnail throughput across JPEG, PNG, WebP, and AVIF.
 
 ## Benchmark summary
 
@@ -163,7 +168,7 @@ xychart-beta
   </div>
 </div>
 
-### AWS c7i.large
+### Throughput by format on AWS c7i.large
 
 | Format | imagor 1.10.8 | imgproxy 4.0.27 | thumbor 7.8.0 | imagor vs imgproxy | imagor vs thumbor |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -172,9 +177,10 @@ xychart-beta
 | WebP | 29.45 req/s | 24.11 req/s | 16.60 req/s | +22.1% | +77.4% |
 | AVIF | 18.85 req/s | 17.89 req/s | 14.17 req/s | +5.4% | +33.0% |
 
-### Benchmark setup
+### Benchmark methodology and setup
 
 - AWS EC2 `c7i.large` in `ap-southeast-1`, `512x512` resize, `2 VUs`, `5m` per format (`0.00%` error rate)
+- `k6` load testing with a 10-second warmup and reproducible scripts in [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark)
 - Compared runtimes:
   - imagor: `shumc/imagor:1.10.8`
   - imgproxy: `darthsim/imgproxy:latest`, version `v4.0.27`
@@ -204,14 +210,15 @@ Five parts of the request and processing path drive imagor's throughput:
 ## Notes
 
 - WebP (`~31 kB` avg) and AVIF (`~32 kB` avg at speed 9) produce matched output sizes across imagor and imgproxy, with imagor 22.1% faster on WebP and 5.4% faster on AVIF on `c7i.large`.
-- Encoder defaults affect JPEG and PNG speed and output size tradeoffs, so benchmark with your production settings.
+- Encoder defaults affect JPEG and PNG speed and output size tradeoffs. Benchmark with your production [configuration](./configuration.md) and review [MozJPEG support](./mozjpeg-support.md) if you prioritize smaller JPEG files.
+- For repeated requests to the same source images, enable the [in-memory cache](./in-memory-cache.md) to skip repeated I/O and decoding.
 - Full summaries are published in [benchmark results](https://github.com/cshum/image-servers-benchmark/tree/master/results).
 
 ## FAQ
 
 ### Is imagor faster than thumbor?
 
-Yes. imagor 1.10.8 outperformed thumbor 7.8.0 by 33% to 94% across JPEG, PNG, WebP, and AVIF on AWS `c7i.large`.
+Yes. In the December 2026 AWS EC2 `c7i.large` benchmark run, imagor 1.10.8 was 33% to 94% faster than thumbor across JPEG, PNG, WebP, and AVIF.
 
 ### Is imagor faster than imgproxy?
 
@@ -219,12 +226,12 @@ On AWS `c7i.large`, imagor 1.10.8 led imgproxy 4.0.27 across all four formats: J
 
 ### What makes imagor fast?
 
-imagor uses `vipsgen`, a generated Go binding for libvips with native streaming source support, paired with pooled HTTP and streaming buffers, shrink-on-load for JPEG and static WebP, sequential thumbnail decoding, and Highway SIMD vectorization enabled by default.
+imagor uses `vipsgen`, a generated Go binding for libvips with native streaming source support, paired with pooled HTTP and streaming buffers, JPEG and static WebP shrink-on-load, sequential thumbnail decoding, and Highway SIMD vectorization enabled by default.
 
 ### How were these benchmarks run?
 
-The benchmarks ran on AWS EC2 `c7i.large` with a `512x512` resize workload, `2 VUs`, and `5m` per format. See [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) for the full configuration and committed summaries.
+The benchmarks ran on AWS EC2 `c7i.large` using a `512x512` resize workload with 2 virtual users for 5 minutes per format. Full summaries are published in the [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark) repository.
 
 ### Are the results reproducible?
 
-Yes. The setup and committed result summaries are public in [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark/tree/master/results).
+Yes. The setup and committed result summaries are public in the [image-servers-benchmark](https://github.com/cshum/image-servers-benchmark/tree/master/results) repository.
