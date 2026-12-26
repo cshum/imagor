@@ -266,6 +266,33 @@ th {
   margin: 1rem 0;
 }
 
+/* Monochrome styling for collapsible <details> blocks */
+details.alert--info {
+  --ifm-alert-background-color: var(--ifm-color-emphasis-0);
+  --ifm-alert-background-color-highlight: var(--ifm-color-emphasis-200);
+  --ifm-alert-border-color: var(--ifm-toc-border-color);
+  --ifm-alert-foreground-color: var(--ifm-font-color-base);
+  --ifm-alert-shadow: none;
+  --docusaurus-details-decoration-color: var(--ifm-toc-border-color);
+  border: 1px solid var(--ifm-toc-border-color);
+  border-radius: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.875rem 1rem;
+}
+
+details.alert--info:hover {
+  border-color: var(--ifm-color-emphasis-300);
+}
+
+details.alert--info > summary {
+  font-weight: 500;
+  color: var(--ifm-font-color-base);
+}
+
+details.alert--info > summary::before {
+  border-left-color: var(--ifm-color-emphasis-500);
+}
+
 /* Link styling */
 a {
   color: var(--ifm-color-primary);
