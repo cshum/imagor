@@ -928,3 +928,15 @@ func TestBlobNewReadSeeker_ClosesReaderWhenNewReaderErrors(t *testing.T) {
 	assert.ErrorIs(t, err, boom)
 	assert.True(t, leaked.closed)
 }
+
+func TestBlobNewReadSeeker_ClosesNonSeekableReaderOnError(t *testing.T) {
+	boom := errors.New("upstream error")
+	reader := &closeTracker{Reader: bytes.NewReader([]byte("error body"))}
+	b := NewBlob(func() (io.ReadCloser, int64, error) {
+		return reader, 10, boom
+	})
+	rs, _, err := b.NewReadSeeker()
+	assert.Nil(t, rs)
+	assert.ErrorIs(t, err, boom)
+	assert.True(t, reader.closed)
+}

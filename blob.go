@@ -702,6 +702,9 @@ func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	// sources; temp-file-backed seekstream remains the safe fallback.
 	reader, size, err := b.NewReader()
 	if err != nil {
+		if reader != nil {
+			_ = reader.Close()
+		}
 		return nil, size, err
 	}
 	if size > 0 && size < maxMemorySize {
