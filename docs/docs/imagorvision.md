@@ -15,6 +15,7 @@ keywords:
 # imagorvision
 
 [![Test Status](https://github.com/cshum/imagorvision/workflows/test/badge.svg)](https://github.com/cshum/imagorvision/actions/workflows/test.yml)
+[![Codecov](https://img.shields.io/codecov/c/github/cshum/imagorvision)](https://codecov.io/gh/cshum/imagorvision)
 [![Docker Hub](https://img.shields.io/badge/docker-shumc/imagorvision-blue.svg)](https://hub.docker.com/r/shumc/imagorvision/) <iframe src="https://ghbtns.com/github-btn.html?user=cshum&repo=imagorvision&type=star&count=true" frameBorder="0" scrolling="0" width="110" height="20" title="Star cshum/imagorvision on GitHub"></iframe>
 
 `imagorvision` adds ONNX Runtime face detection, object detection, image embeddings, and image classification to imagor. It includes an embedded YuNet face detector enabled by default for smart cropping and privacy redaction, and loads external ONNX models for object detection (YOLO, RT-DETR, and D-FINE), image embeddings (`embed()`), and image classification (`classify()`).
