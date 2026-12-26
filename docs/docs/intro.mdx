@@ -109,15 +109,6 @@ http://localhost:8000/unsafe/fit-in/200x150/filters:fill(yellow):watermark(raw.g
 
 <br />
 
-## Key Capabilities
-
-- **Streaming libvips engine.** Compiled Go binary with JPEG and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory pixel cache](./in-memory-cache.md).
-- **Broad format and color support.** Built-in JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF (`page()`, `dpi()`), TIFF, BMP, animated GIF and WebP, ICC color profiles (`to_colorspace()`), UltraHDR gain map preservation, and optional [MozJPEG](./mozjpeg-support.md) and [ImageMagick](./imagemagick-support.md) Docker variants.
-- **Face detection, object detection, and redaction.** Default libvips attention smart crop in core, plus [imagorvision](./imagorvision.mdx) for embedded ONNX YuNet face detection, YOLO, RT-DETR, and D-FINE object detection, `redact()` and `redact_oval()` privacy anonymization, and `/meta` `embed()` and `classify()` annotations.
-- **Built-in loaders, storage, and security.** Native HTTP, [Filesystem](./storage-filesystem.md), [AWS S3](./storage-s3.md) (with multi-bucket loader routing), and [Google Cloud Storage](./storage-gcloud.md) loaders, source storages, and result storages, paired with HMAC-SHA1, SHA256, and SHA512 signing, `expire()`, and dial-time SSRF network blocking.
-- **Rich compositing, metadata, and video.** Pango `text()` typography, nested `image()` pipelines with blend modes, `/meta` Exif, `blurhash()`, `thumbhash()`, `avgcolor()`, filter reports, custom `MetadataAnnotator` plugins, and [imagorvideo](./imagorvideo.md) for FFmpeg video thumbnails and animated clips.
-- **Open-source server and Go library.** Apache 2.0 core (`imagor`, `imagorvideo`) and MIT vision plugin (`imagorvision`), runnable standalone in Docker or embedded in Go via `imagor.New` with pluggable `Loader`, `Storage`, `Processor`, `Detector`, and `MetadataAnnotator` interfaces.
-
 ## What's Next
 
 - [**Image Endpoint**](./image-endpoint.md) - URL syntax for cropping, resizing, fitting, padding, and smart crop
@@ -131,6 +122,15 @@ http://localhost:8000/unsafe/fit-in/200x150/filters:fill(yellow):watermark(raw.g
 
 - [**imagorvision**](./imagorvision.mdx) - ONNX Runtime face and object detection, privacy redaction, image embeddings, and classification
 - [**imagorvideo**](./imagorvideo.md) - FFmpeg video thumbnails, animated GIF/WebP previews, and video metadata
+
+## Key Capabilities
+
+- **Streaming libvips engine.** Compiled Go binary with JPEG and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory pixel cache](./in-memory-cache.md).
+- **Broad format and color support.** Built-in JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF (`page()`, `dpi()`), TIFF, BMP, animated GIF and WebP, ICC color profiles (`to_colorspace()`), UltraHDR gain map preservation, and optional [MozJPEG](./mozjpeg-support.md) and [ImageMagick](./imagemagick-support.md) Docker variants.
+- **Face detection, object detection, and redaction.** Default libvips attention smart crop in core, plus [imagorvision](./imagorvision.mdx) for embedded ONNX YuNet face detection, YOLO, RT-DETR, and D-FINE object detection, `redact()` and `redact_oval()` privacy anonymization, and `/meta` `embed()` and `classify()` annotations.
+- **Built-in loaders, storage, and security.** Native HTTP, [Filesystem](./storage-filesystem.md), [AWS S3](./storage-s3.md) (with multi-bucket loader routing), and [Google Cloud Storage](./storage-gcloud.md) loaders, source storages, and result storages, paired with HMAC-SHA1, SHA256, and SHA512 signing, `expire()`, and dial-time SSRF network blocking.
+- **Rich compositing, metadata, and video.** Pango `text()` typography, nested `image()` pipelines with blend modes, `/meta` Exif, `blurhash()`, `thumbhash()`, `avgcolor()`, filter reports, custom `MetadataAnnotator` plugins, and [imagorvideo](./imagorvideo.md) for FFmpeg video thumbnails and animated GIF/WebP previews, and video metadata.
+- **Open-source server and Go library.** Apache 2.0 core (`imagor`, `imagorvideo`) and MIT vision plugin (`imagorvision`), runnable standalone in Docker or embedded in Go via `imagor.New` with pluggable `Loader`, `Storage`, `Processor`, `Detector`, and `MetadataAnnotator` interfaces.
 
 ## FAQ
 
