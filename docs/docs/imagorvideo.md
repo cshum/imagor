@@ -30,16 +30,6 @@ imagorvideo implements ffmpeg read and seek I/O callbacks with imagor [loader, s
 docker run -p 8000:8000 shumc/imagorvideo -imagor-unsafe
 ```
 
-## Docker Variants
-
-imagorvideo publishes three Docker image families:
-
-- `ghcr.io/cshum/imagorvideo`: default `ffmpeg` variant. This is the recommended baseline and matches the default `imagorvideo` Dockerfile.
-- `ghcr.io/cshum/imagorvideo-mozjpeg`: `mozjpeg-ffmpeg` variant. Use this when you want the MozJPEG-backed JPEG stack in addition to video thumbnail support.
-- `ghcr.io/cshum/imagorvideo-magick`: `magick-ffmpeg` variant. Use this when you need ImageMagick-backed formats or operations on top of the ffmpeg pipeline.
-
-All variants include video thumbnail extraction through ffmpeg. The difference is the imagor native stack used for the image-processing stage after frame extraction.
-
 With a sample video:
 ```
 https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4
@@ -147,6 +137,16 @@ http://localhost:8000/unsafe/meta/https://test-videos.co.uk/vids/bigbuckbunny/mp
 ```
 
 ---
+
+## Docker Variants
+
+imagorvideo publishes three Docker image families:
+
+- `ghcr.io/cshum/imagorvideo`: default `ffmpeg` variant. This is the recommended baseline and matches the default `imagorvideo` Dockerfile.
+- `ghcr.io/cshum/imagorvideo-mozjpeg`: `mozjpeg-ffmpeg` variant. Use this when you want the MozJPEG-backed JPEG stack in addition to video thumbnail support.
+- `ghcr.io/cshum/imagorvideo-magick`: `magick-ffmpeg` variant. Use this when you need ImageMagick-backed formats or operations on top of the ffmpeg pipeline.
+
+All variants include video thumbnail extraction through ffmpeg. The difference is the imagor native stack used for the image-processing stage after frame extraction.
 
 ## Docker Compose Example
 
