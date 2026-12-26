@@ -6,6 +6,7 @@ keywords:
   - imagor symfony
   - imagor laravel
   - imagorvideo
+  - imagorvision
   - imagorface
   - imagor-mcp
   - vipsgen
@@ -16,7 +17,8 @@ keywords:
 ## Official Plugins
 
 - [**imagorvideo**](./imagorvideo.md) — Video thumbnail server using ffmpeg C bindings
-- [**imagorface**](./imagorface.md) — Fast, on-the-fly face detection for smart crop and privacy redaction
+- [**imagorvision**](./imagorvision.md) — ONNX Runtime face and object detection for smart crop and privacy redaction
+- [**imagorface**](./imagorface.md) — Lightweight pure-Go Pigo face detection for smart crop and privacy redaction
 
 ## Libraries
 

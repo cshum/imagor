@@ -111,8 +111,8 @@ const config: Config = {
               to: "/imagorvideo",
             },
             {
-              label: "imagorface",
-              to: "/imagorface",
+              label: "imagorvision",
+              to: "/imagorvision",
             },
             {
               label: "Imagor Studio",
@@ -173,8 +173,8 @@ const config: Config = {
               to: "/imagorvideo",
             },
             {
-              label: "imagorface",
-              to: "/imagorface",
+              label: "imagorvision",
+              to: "/imagorvision",
             },
             {
               label: "Imagor Studio",
