@@ -45,12 +45,14 @@ func (s *SeekStream) Read(p []byte) (n int, err error) {
 	pn := p[n:]
 	var nn int
 	nn, err = s.source.Read(pn)
-	n += nn
 	if nn > 0 {
-		if n, err := s.buffer.Write(pn[:nn]); err != nil {
-			return n, err
+		if wn, werr := s.buffer.Write(pn[:nn]); werr != nil {
+			s.size += int64(wn)
+			s.curr += int64(wn)
+			return n + wn, werr
 		}
 	}
+	n += nn
 	if err == io.EOF {
 		s.loaded = true
 	} else if err != nil && s.readErr == nil {
@@ -110,6 +112,9 @@ func (s *SeekStream) Seek(offset int64, whence int) (int64, error) {
 		if err == io.EOF {
 			s.loaded = true
 		} else if err != nil {
+			if s.readErr == nil {
+				s.readErr = err
+			}
 			return 0, err
 		}
 	}

@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/cshum/imagor"
+	"github.com/cshum/imagor/imagorpath"
 	"github.com/cshum/imagor/storage/filestorage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
@@ -94,4 +96,31 @@ func TestMetaAlwaysReportsFilters(t *testing.T) {
 	require.NotEmpty(t, meta.Format, "the response still describes the image")
 	require.NotNil(t, meta.Filters, "the filters field must be present even when empty")
 	require.Empty(t, meta.Filters, "this request asked for no filters")
+}
+
+func TestMetaPropagatesSourceReadError(t *testing.T) {
+	cases := []struct {
+		name      string
+		path      string
+		detectors []imagor.Detector
+	}{
+		{name: "avgcolor", path: "meta/filters:avgcolor()/demo1.jpg"},
+		{name: "blurhash", path: "meta/filters:blurhash(2,2)/demo1.jpg"},
+		{name: "thumbhash", path: "meta/filters:thumbhash()/demo1.jpg"},
+		{
+			name:      "detector",
+			path:      "meta/smart/demo1.jpg",
+			detectors: []imagor.Detector{&stubDetector{regions: []imagor.DetectorRegion{{Left: 0.1, Top: 0.1, Right: 0.5, Bottom: 0.5}}}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewProcessor(WithDetectors(tc.detectors...))
+			require.NoError(t, p.Startup(context.Background()))
+
+			out, err := p.Process(context.Background(), truncatedTestBlob(t, "demo1.jpg"), imagorpath.Parse(tc.path), nil)
+			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			assert.Nil(t, out)
+		})
+	}
 }

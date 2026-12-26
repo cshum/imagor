@@ -21,17 +21,20 @@ func WithFilter(name string, filter FilterFunc) Option {
 
 // WithDetector appends a region Detector to the processor.
 // Multiple detectors can be added; their results are merged for smart crop,
-// draw_detections(), and redact() filters.
+// draw_detections(), redact(), and redact_oval() filters. Passing nil is a no-op.
 func WithDetector(d imagor.Detector) Option {
-	return func(v *Processor) {
-		v.Detectors = append(v.Detectors, d)
-	}
+	return WithDetectors(d)
 }
 
 // WithDetectors appends multiple Detectors to the processor at once.
+// Nil entries are skipped.
 func WithDetectors(ds ...imagor.Detector) Option {
 	return func(v *Processor) {
-		v.Detectors = append(v.Detectors, ds...)
+		for _, d := range ds {
+			if d != nil {
+				v.Detectors = append(v.Detectors, d)
+			}
+		}
 	}
 }
 

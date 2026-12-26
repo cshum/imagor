@@ -891,3 +891,38 @@ func TestBlobNewReadSeeker_ClosesReaderOnTempFileError(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, reader.closed)
 }
+
+func TestHybridReadSeeker_SeekAfterClose(t *testing.T) {
+	var opened bool
+	h := &hybridReadSeeker{
+		reader: io.NopCloser(bytes.NewReader([]byte("012345"))),
+		newReadSeeker: func() (io.ReadSeekCloser, int64, error) {
+			opened = true
+			return readSeekNopCloser{bytes.NewReader([]byte("012345"))}, 6, nil
+		},
+	}
+	require.NoError(t, h.Close())
+	_, err := h.Seek(0, io.SeekStart)
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.False(t, opened)
+}
+
+func TestBlobNewReadSeeker_ClosesReaderWhenNewReaderErrors(t *testing.T) {
+	boom := errors.New("reopen failed")
+	leaked := &closeTracker{Reader: bytes.NewReader([]byte("012345"))}
+	var opens int
+	b := &Blob{newReader: func() (io.ReadCloser, int64, error) {
+		opens++
+		if opens == 1 {
+			return readSeekNopCloser{bytes.NewReader([]byte("012345"))}, 6, nil
+		}
+		return leaked, 0, boom
+	}}
+	rs, _, err := b.NewReadSeeker()
+	require.NoError(t, err)
+	require.NoError(t, rs.Close())
+
+	_, _, err = b.NewReadSeeker()
+	assert.ErrorIs(t, err, boom)
+	assert.True(t, leaked.closed)
+}

@@ -237,6 +237,7 @@ type hybridReadSeeker struct {
 	seeker        io.ReadSeekCloser
 	newReadSeeker func() (io.ReadSeekCloser, int64, error)
 	pos           int64 // bytes read before seeker is opened
+	closed        bool
 }
 
 // Read implements the io.Reader interface.
@@ -248,6 +249,9 @@ func (h *hybridReadSeeker) Read(p []byte) (n int, err error) {
 
 // Seek implements the io.Seeker interface.
 func (h *hybridReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	if h.closed {
+		return 0, io.ErrClosedPipe
+	}
 	if h.seeker != nil {
 		return h.seeker.Seek(offset, whence)
 	}
@@ -272,6 +276,7 @@ func (h *hybridReadSeeker) Seek(offset int64, whence int) (int64, error) {
 
 // Close implements the io.Closer interface.
 func (h *hybridReadSeeker) Close() (err error) {
+	h.closed = true
 	return h.reader.Close()
 }
 
@@ -403,6 +408,9 @@ func (b *Blob) doInit() {
 		b.newReadSeeker = func() (io.ReadSeekCloser, int64, error) {
 			r, size, err := newReader()
 			if err != nil {
+				if r != nil {
+					_ = r.Close()
+				}
 				return nil, size, err
 			}
 			rs, ok := r.(io.ReadSeekCloser)

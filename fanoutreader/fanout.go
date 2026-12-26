@@ -195,6 +195,19 @@ func (r *reader) Read(p []byte) (n int, err error) {
 			select {
 			case buf, ok := <-r.channel:
 				if !ok {
+					r.fanout.lock.RLock()
+					e = r.fanout.err
+					size = r.fanout.size
+					r.fanout.lock.RUnlock()
+					if r.current >= size {
+						if n > 0 {
+							return n, nil
+						}
+						if e != nil {
+							return 0, e
+						}
+						return 0, io.EOF
+					}
 					return n, io.ErrClosedPipe
 				}
 				r.buf = buf
@@ -211,6 +224,9 @@ func (r *reader) Read(p []byte) (n int, err error) {
 		n += nn
 		if r.current >= size {
 			_ = r.close(false)
+			return
+		}
+		if n >= len(p) {
 			return
 		}
 	}

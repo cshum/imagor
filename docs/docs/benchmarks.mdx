@@ -205,7 +205,7 @@ Five parts of the request and processing path drive imagor's throughput:
 - Shared-reader fanout and pooled HTTP connections, response writers, and seek-stream chunk buffers cut reader churn and allocations across requests.
 - Thumbnail loads use JPEG DCT shrink-on-load and static WebP shrink-on-load so libvips decodes fewer pixels before final resampling.
 - Thumbnail loads request sequential access via `AccessSequential` to skip random-access decompression buffers on streamed inputs.
-- libvips Highway SIMD vectorization is enabled by default (`VIPS_VECTOR=1`), and the official container compiles CGo bindings with `-O3`.
+- libvips Highway SIMD vectorization is enabled by default, and the official container compiles CGo bindings with `-O3`.
 
 ## Notes
 

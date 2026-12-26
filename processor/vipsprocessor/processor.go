@@ -258,7 +258,9 @@ func (v *Processor) Startup(ctx context.Context) error {
 
 // AddDetector implements imagor.DetectorAdder.
 func (v *Processor) AddDetector(d imagor.Detector) {
-	v.Detectors = append(v.Detectors, d)
+	if d != nil {
+		v.Detectors = append(v.Detectors, d)
+	}
 }
 
 // Shutdown implements imagor.Processor interface

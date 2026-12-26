@@ -93,6 +93,11 @@ func TestWithOption(t *testing.T) {
 		assert.Equal(t, time.Duration(0), v2.CacheTTL)
 		assert.Equal(t, 400, v2.DetectorProbeSize) // unchanged default
 	})
+	t.Run("nil detectors are skipped", func(t *testing.T) {
+		v := NewProcessor(WithDetector(nil), WithDetectors(nil, nil))
+		v.AddDetector(nil)
+		assert.Empty(t, v.Detectors)
+	})
 }
 
 func TestVipsConfig(t *testing.T) {
