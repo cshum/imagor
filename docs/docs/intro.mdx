@@ -27,6 +27,14 @@ export const faqSchema = {
   mainEntity: [
     {
       '@type': 'Question',
+      name: 'How fast is imagor and what makes it fast?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'imagor is a compiled Go server powered by libvips through vipsgen with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, singleflight request coalescing, and an optional in-memory decoded pixel cache. Published AWS EC2 benchmarks across JPEG, PNG, WebP, and AVIF are available on the Benchmarks page.',
+      },
+    },
+    {
+      '@type': 'Question',
       name: 'Does imagor support face detection, object detection, and privacy redaction?',
       acceptedAnswer: {
         '@type': 'Answer',
@@ -133,6 +141,10 @@ http://localhost:8000/unsafe/fit-in/200x150/filters:fill(yellow):watermark(raw.g
 - **Open-source server and Go library.** Apache 2.0 core (`imagor`, `imagorvideo`) and MIT vision plugin (`imagorvision`), runnable standalone in Docker or embedded in Go via `imagor.New` with pluggable `Loader`, `Storage`, `Processor`, `Detector`, and `MetadataAnnotator` interfaces.
 
 ## FAQ
+
+### How fast is imagor and what makes it fast?
+
+imagor is a compiled Go server powered by libvips through [vipsgen](https://github.com/cshum/vipsgen) with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory decoded pixel cache](./in-memory-cache.md). Published AWS EC2 benchmarks across JPEG, PNG, WebP, and AVIF are available on the [Benchmarks](./benchmarks.mdx) page.
 
 ### Does imagor support face detection, object detection, and privacy redaction?
 
