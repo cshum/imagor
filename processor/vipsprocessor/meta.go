@@ -136,6 +136,9 @@ func (v *Processor) processMeta(
 	var metaRegions []imagor.DetectorRegion
 	if len(v.Detectors) > 0 && v.metaNeedsDetection(p) {
 		metaRegions = v.detectRegions(ctx, img, p.Image)
+		if srcErr := srcReads.err(); srcErr != nil {
+			return nil, srcErr
+		}
 	}
 	m := metadata(img, format, stripExif, metaRegions)
 	var (
@@ -152,6 +155,9 @@ func (v *Processor) processMeta(
 				return nil, imagor.NewError("avgcolor takes no arguments", 400)
 			}
 			color, err := avgColor(ctx, img)
+			if srcErr := srcReads.err(); srcErr != nil {
+				return nil, srcErr
+			}
 			if err != nil {
 				return nil, WrapErr(err)
 			}
@@ -167,6 +173,9 @@ func (v *Processor) processMeta(
 				return nil, imagor.NewError("blurhash x and y components must be between 1 and 9", 400)
 			}
 			hash, err := blurHash(ctx, img, xc, yc)
+			if srcErr := srcReads.err(); srcErr != nil {
+				return nil, srcErr
+			}
 			if err != nil {
 				return nil, WrapErr(err)
 			}
@@ -176,6 +185,9 @@ func (v *Processor) processMeta(
 				return nil, imagor.NewError("thumbhash takes no arguments", 400)
 			}
 			hash, err := thumbHash(ctx, img)
+			if srcErr := srcReads.err(); srcErr != nil {
+				return nil, srcErr
+			}
 			if err != nil {
 				return nil, WrapErr(err)
 			}
@@ -225,6 +237,9 @@ func (v *Processor) processMeta(
 					zap.Duration("took", time.Since(start)))
 			}
 		}
+	}
+	if srcErr := srcReads.err(); srcErr != nil {
+		return nil, srcErr
 	}
 	m.Filters = reports.report()
 	return imagor.NewBlobFromJsonMarshal(m), nil

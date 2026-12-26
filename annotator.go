@@ -8,8 +8,8 @@ import "context"
 //
 // Name must return a non-empty filter name that contains no whitespace, control
 // characters, or URL filter delimiters (:()/,). Each name must be unique and
-// must not collide with any built-in filter. Processor.Startup validates these
-// rules and returns an error on violation.
+// must not collide with any registered or built-in filter. Processor.Startup
+// validates these rules and returns an error on violation.
 //
 // imagePath identifies the source image (for example, the URL path). Because
 // blob carries the processed pixels rather than raw URL transform parameters,

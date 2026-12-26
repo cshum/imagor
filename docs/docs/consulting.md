@@ -11,7 +11,7 @@ keywords:
 
 # Commercial Support and Consulting
 
-[Adrian C. Shum](https://cshum.com/) is the author of [imagor](/), [imagorvideo](/imagorvideo) and [vipsgen](https://github.com/cshum/vipsgen).
+[Adrian C. Shum](https://cshum.com/) is the author of [imagor](/), [imagorvision](/imagorvision), [imagorvideo](/imagorvideo), and [vipsgen](https://github.com/cshum/vipsgen).
 I help teams design, extend, and operate high-performance image processing systems with imagor, libvips, Go, and C.
 
 Support is available for:

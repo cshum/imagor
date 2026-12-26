@@ -237,10 +237,14 @@ type hybridReadSeeker struct {
 	seeker        io.ReadSeekCloser
 	newReadSeeker func() (io.ReadSeekCloser, int64, error)
 	pos           int64 // bytes read before seeker is opened
+	closed        bool
 }
 
 // Read implements the io.Reader interface.
 func (h *hybridReadSeeker) Read(p []byte) (n int, err error) {
+	if h.closed {
+		return 0, io.ErrClosedPipe
+	}
 	n, err = h.reader.Read(p)
 	h.pos += int64(n)
 	return
@@ -248,6 +252,9 @@ func (h *hybridReadSeeker) Read(p []byte) (n int, err error) {
 
 // Seek implements the io.Seeker interface.
 func (h *hybridReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	if h.closed {
+		return 0, io.ErrClosedPipe
+	}
 	if h.seeker != nil {
 		return h.seeker.Seek(offset, whence)
 	}
@@ -272,6 +279,7 @@ func (h *hybridReadSeeker) Seek(offset int64, whence int) (int64, error) {
 
 // Close implements the io.Closer interface.
 func (h *hybridReadSeeker) Close() (err error) {
+	h.closed = true
 	return h.reader.Close()
 }
 
@@ -403,6 +411,9 @@ func (b *Blob) doInit() {
 		b.newReadSeeker = func() (io.ReadSeekCloser, int64, error) {
 			r, size, err := newReader()
 			if err != nil {
+				if r != nil {
+					_ = r.Close()
+				}
 				return nil, size, err
 			}
 			rs, ok := r.(io.ReadSeekCloser)
@@ -677,10 +688,16 @@ func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	if b.newReadSeeker != nil {
 		b.readerMu.Lock()
 		if rs, ok := b.initReader.(io.ReadSeekCloser); ok {
+			if b.err != nil {
+				b.initReader = nil
+				b.readerMu.Unlock()
+				_ = rs.Close()
+				return nil, b.size, b.err
+			}
 			if _, err := rs.Seek(0, io.SeekStart); err == nil {
 				b.initReader = nil
 				b.readerMu.Unlock()
-				return rs, b.size, b.err
+				return rs, b.size, nil
 			}
 		}
 		b.readerMu.Unlock()
@@ -691,6 +708,9 @@ func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	// sources; temp-file-backed seekstream remains the safe fallback.
 	reader, size, err := b.NewReader()
 	if err != nil {
+		if reader != nil {
+			_ = reader.Close()
+		}
 		return nil, size, err
 	}
 	if size > 0 && size < maxMemorySize {

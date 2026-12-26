@@ -305,21 +305,14 @@ func WithResponseRawOnError(enabled bool) Option {
 // WithDetector wires d into every DetectorAdder processor in the app.
 // Passing nil is a no-op, allowing callers to unconditionally call WithDetector
 // and skip wiring when the feature is disabled.
+// WithProcessors must precede WithDetector in imagor.New.
 func WithDetector(d Detector) Option {
-	return func(app *Imagor) {
-		if d == nil {
-			return
-		}
-		for _, p := range app.Processors {
-			if s, ok := p.(DetectorAdder); ok {
-				s.AddDetector(d)
-			}
-		}
-	}
+	return WithDetectors(d)
 }
 
 // WithDetectors wires multiple detectors into every DetectorAdder processor in
 // the app. Like WithDetector, nil entries are skipped.
+// WithProcessors must precede WithDetectors in imagor.New.
 func WithDetectors(ds ...Detector) Option {
 	return func(app *Imagor) {
 		for _, d := range ds {

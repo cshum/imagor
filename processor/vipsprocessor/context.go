@@ -161,8 +161,7 @@ func (t *contextSourceRead) err() error {
 		return nil
 	}
 	t.lock.Lock()
-	sources := t.sources
-	t.sources = nil
+	sources := append([]sourceError(nil), t.sources...)
 	t.lock.Unlock()
 	for _, src := range sources {
 		if err := src.Err(); err != nil {

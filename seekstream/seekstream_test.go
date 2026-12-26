@@ -555,3 +555,56 @@ func TestMemoryBuffer_Write(t *testing.T) {
 		assert.Equal(t, "01xyz567", string(buf))
 	})
 }
+
+func TestSeekStream_ForwardSeekRecordsErr(t *testing.T) {
+	wantErr := errors.New("upstream reset")
+	src := &scriptedReadCloser{steps: []readStep{
+		{data: []byte("012345")},
+		{err: wantErr},
+	}}
+	s := New(src, NewMemoryBuffer(64))
+	defer s.Close()
+
+	_, err := s.Seek(20, io.SeekStart)
+	assert.ErrorIs(t, err, wantErr)
+	assert.ErrorIs(t, s.Err(), wantErr)
+}
+
+func TestSeekStream_ReadBufferWriteError(t *testing.T) {
+	s := New(io.NopCloser(strings.NewReader("0123456789")), NewMemoryBuffer(6))
+	defer s.Close()
+
+	// Seed 4 bytes into buffer, then rewind to offset 2 so the next Read serves
+	// 2 buffered bytes before reading from source and hitting buffer capacity.
+	head := make([]byte, 4)
+	n, err := s.Read(head)
+	require.NoError(t, err)
+	require.Equal(t, 4, n)
+	_, err = s.Seek(2, io.SeekStart)
+	require.NoError(t, err)
+
+	buf := make([]byte, 8)
+	n, err = s.Read(buf)
+	assert.ErrorIs(t, err, io.ErrShortWrite)
+	assert.ErrorIs(t, s.Err(), io.ErrShortWrite)
+	assert.Equal(t, 4, n)
+	assert.Equal(t, "2345", string(buf[:n]))
+	assert.Equal(t, int64(6), s.Size())
+	pos, seekErr := s.Seek(0, io.SeekCurrent)
+	require.NoError(t, seekErr)
+	assert.Equal(t, int64(6), pos)
+
+	t.Run("prefers source read error over buffer write error in Err", func(t *testing.T) {
+		wantErr := errors.New("upstream reset")
+		src := &scriptedReadCloser{steps: []readStep{
+			{data: []byte("01234567"), err: wantErr},
+		}}
+		s2 := New(src, NewMemoryBuffer(4))
+		defer s2.Close()
+
+		n, err := s2.Read(make([]byte, 8))
+		assert.ErrorIs(t, err, io.ErrShortWrite)
+		assert.ErrorIs(t, s2.Err(), wantErr)
+		assert.Equal(t, 4, n)
+	})
+}
