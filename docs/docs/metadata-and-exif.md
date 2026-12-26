@@ -144,37 +144,11 @@ http://localhost:8000/unsafe/meta/filters:avgcolor()/raw.githubusercontent.com/c
 
 ## Custom Metadata Annotators
 
-Go plugins can extend `/meta` with custom fields by implementing `imagor.MetadataAnnotator`. Each annotator registers the filter name returned by `Name()` and runs only when a `/meta` URL includes that filter.
-
-```go
-type MetadataAnnotator interface {
-	Startup(ctx context.Context) error
-	Name() string
-	Annotate(ctx context.Context, imagePath string, blob *imagor.Blob, args string) (any, error)
-	Shutdown(ctx context.Context) error
-}
-```
-
-`Name()` must return a non-empty string with no whitespace, control characters, or `:()/,` delimiters. Each name must be unique and must not collide with any built-in filter. The processor validates all registered annotator names during `Startup` and returns an error on any conflict.
-
-Wire an annotator into `imagor.New` with `imagor.WithMetadataAnnotator` or `imagor.WithMetadataAnnotators`. Pass `imagor.WithProcessors` before those options so the processor exists when they run:
-
-```go
-app := imagor.New(
-	imagor.WithProcessors(vipsprocessor.NewProcessor()),
-	imagor.WithMetadataAnnotator(myOCRAnnotator),
-)
-```
-
-`Annotate` receives the processed image as an 8-bit sRGB or sRGBA `imagor.BlobTypeMemory` blob after resize, crop, and image filters. Call `blob.Memory()` to read the raw pixel buffer, width, height, and band count. For animated images, imagor exports frame 0. The pixel buffer returned by `blob.Memory()` is shared across all annotators in a single `/meta` request, so treat it as read-only. If your annotator caches results, include the processed dimensions, transforms, and `args` in the cache key rather than keying on `imagePath` alone.
-
-Request the annotator through `/meta` with a matching filter name:
+Plugins implementing the [`MetadataAnnotator`](https://github.com/cshum/imagor/blob/master/annotator.go) interface can attach custom fields (such as OCR text, image embeddings, classification labels, or quality scores) to `/meta` responses. An annotator runs only when a `/meta` URL includes a filter matching its name, and its result is returned under `annotations`:
 
 ```text
 http://localhost:8000/unsafe/meta/filters:ocr()/raw.githubusercontent.com/cshum/imagor/master/testdata/gopher.png
 ```
-
-When `Annotate` returns a non-nil value, imagor stores it under `annotations[Name()]`:
 
 ```jsonc
 {
@@ -188,4 +162,4 @@ When `Annotate` returns a non-nil value, imagor stores it under `annotations[Nam
 }
 ```
 
-Returning `(nil, nil)` does not write a value to `annotations`, preserves any earlier value on repeated occurrences, and marks that entry in `filters` as `"processed": false`. Returning a non-nil error fails the `/meta` request and preserves `imagor.Error` status codes and context timeouts. You can disable any annotator filter with `-vips-disable-filters` or `vipsprocessor.WithDisableFilters`. When `-vips-max-filter-ops` or `vipsprocessor.WithMaxFilterOps` is set, it also caps the number of annotator invocations per `/meta` request and omits dropped occurrences from `filters`.
+Annotator filters respect `-vips-disable-filters` and `-vips-max-filter-ops`.
