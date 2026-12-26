@@ -1,9 +1,13 @@
 package vipsprocessor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,19 +102,43 @@ func TestMetaAlwaysReportsFilters(t *testing.T) {
 	require.Empty(t, meta.Filters, "this request asked for no filters")
 }
 
+// lazyTruncatedPNGBlob generates an incompressible PNG (~1 MB) truncated at
+// 200 KB with unknown size so loadAndProcess completes header parsing cleanly
+// and only pixel evaluation triggers io.ErrUnexpectedEOF inside processMeta.
+func lazyTruncatedPNGBlob(t *testing.T) *imagor.Blob {
+	t.Helper()
+	const dim = 512
+	rgba := image.NewNRGBA(image.Rect(0, 0, dim, dim))
+	rng := rand.New(rand.NewSource(1))
+	for i := range rgba.Pix {
+		rgba.Pix[i] = byte(rng.Intn(256))
+	}
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, rgba))
+	data := encoded.Bytes()
+	require.Greater(t, len(data), 300*1024)
+	cut := data[:200*1024]
+	return imagor.NewBlob(func() (io.ReadCloser, int64, error) {
+		return &truncatedReader{
+			r:   bytes.NewReader(cut),
+			err: io.ErrUnexpectedEOF,
+		}, 0, nil
+	})
+}
+
 func TestMetaPropagatesSourceReadError(t *testing.T) {
 	cases := []struct {
 		name      string
 		path      string
 		detectors []imagor.Detector
 	}{
-		{name: "avgcolor", path: "meta/filters:avgcolor()/demo1.jpg"},
-		{name: "blurhash", path: "meta/filters:blurhash(2,2)/demo1.jpg"},
-		{name: "thumbhash", path: "meta/filters:thumbhash()/demo1.jpg"},
-		{name: "trim", path: "meta/trim/demo1.jpg"},
+		{name: "avgcolor", path: "meta/fit-in/filters:avgcolor()/noise.png"},
+		{name: "blurhash", path: "meta/fit-in/filters:blurhash(2,2)/noise.png"},
+		{name: "thumbhash", path: "meta/fit-in/filters:thumbhash()/noise.png"},
+		{name: "trim", path: "meta/trim/fit-in/noise.png"},
 		{
 			name:      "detector",
-			path:      "meta/smart/demo1.jpg",
+			path:      "meta/fit-in/smart/noise.png",
 			detectors: []imagor.Detector{&stubDetector{regions: []imagor.DetectorRegion{{Left: 0.1, Top: 0.1, Right: 0.5, Bottom: 0.5}}}},
 		},
 	}
@@ -119,7 +147,7 @@ func TestMetaPropagatesSourceReadError(t *testing.T) {
 			p := NewProcessor(WithDetectors(tc.detectors...))
 			require.NoError(t, p.Startup(context.Background()))
 
-			out, err := p.Process(context.Background(), truncatedTestBlob(t, "demo1.jpg"), imagorpath.Parse(tc.path), nil)
+			out, err := p.Process(context.Background(), lazyTruncatedPNGBlob(t), imagorpath.Parse(tc.path), nil)
 			assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 			assert.Nil(t, out)
 		})

@@ -688,10 +688,16 @@ func (b *Blob) NewReadSeeker() (io.ReadSeekCloser, int64, error) {
 	if b.newReadSeeker != nil {
 		b.readerMu.Lock()
 		if rs, ok := b.initReader.(io.ReadSeekCloser); ok {
+			if b.err != nil {
+				b.initReader = nil
+				b.readerMu.Unlock()
+				_ = rs.Close()
+				return nil, b.size, b.err
+			}
 			if _, err := rs.Seek(0, io.SeekStart); err == nil {
 				b.initReader = nil
 				b.readerMu.Unlock()
-				return rs, b.size, b.err
+				return rs, b.size, nil
 			}
 		}
 		b.readerMu.Unlock()

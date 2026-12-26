@@ -940,3 +940,25 @@ func TestBlobNewReadSeeker_ClosesNonSeekableReaderOnError(t *testing.T) {
 	assert.ErrorIs(t, err, boom)
 	assert.True(t, reader.closed)
 }
+
+type seekableCloseTracker struct {
+	*bytes.Reader
+	closed bool
+}
+
+func (s *seekableCloseTracker) Close() error {
+	s.closed = true
+	return nil
+}
+
+func TestBlobNewReadSeeker_ClosesSeekableInitReaderOnError(t *testing.T) {
+	boom := errors.New("upstream error")
+	reader := &seekableCloseTracker{Reader: bytes.NewReader([]byte("error body"))}
+	b := NewBlob(func() (io.ReadCloser, int64, error) {
+		return reader, 10, boom
+	})
+	rs, _, err := b.NewReadSeeker()
+	assert.Nil(t, rs)
+	assert.ErrorIs(t, err, boom)
+	assert.True(t, reader.closed)
+}
