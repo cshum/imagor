@@ -811,3 +811,310 @@ func TestHasCacheBypass(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneratePathEscapesAmbiguousImage(t *testing.T) {
+	tests := []struct {
+		name     string
+		params   Params
+		wantPath string
+	}{
+		{
+			name:     "dimensions prefix",
+			params:   Params{Image: "100x100/photo.jpg"},
+			wantPath: "100x100%2Fphoto.jpg",
+		},
+		{
+			name:     "flipped dimensions prefix",
+			params:   Params{Image: "-100x0/photo.jpg"},
+			wantPath: "-100x0%2Fphoto.jpg",
+		},
+		{
+			name:     "width-only dimensions prefix",
+			params:   Params{Image: "100x/photo.jpg"},
+			wantPath: "100x%2Fphoto.jpg",
+		},
+		{
+			name:     "height-only dimensions prefix",
+			params:   Params{Image: "x100/photo.jpg"},
+			wantPath: "x100%2Fphoto.jpg",
+		},
+		{
+			name:     "bare x dimensions prefix",
+			params:   Params{Image: "x/photo.jpg"},
+			wantPath: "x%2Fphoto.jpg",
+		},
+		{
+			name:     "bare flip dimensions prefix",
+			params:   Params{Image: "-x-/photo.jpg"},
+			wantPath: "-x-%2Fphoto.jpg",
+		},
+		{
+			name:     "crop prefix",
+			params:   Params{Image: "0x0:100x100/photo.jpg"},
+			wantPath: "0x0:100x100%2Fphoto.jpg",
+		},
+		{
+			name:     "percentage crop prefix",
+			params:   Params{Image: "0.1x0.2:0.8x0.9/photo.jpg"},
+			wantPath: "0.1x0.2:0.8x0.9%2Fphoto.jpg",
+		},
+		{
+			name:     "padding-like image after dimensions",
+			params:   Params{Width: 100, Height: 100, Image: "10x10/photo.jpg"},
+			wantPath: "100x100/10x10%2Fphoto.jpg",
+		},
+		{
+			name:     "four-value padding-like image after dimensions",
+			params:   Params{Width: 100, Height: 100, Image: "10x20:30x40/photo.jpg"},
+			wantPath: "100x100/10x20:30x40%2Fphoto.jpg",
+		},
+		{
+			name:     "trim bottom-right prefix",
+			params:   Params{Image: "trim:bottom-right/photo.jpg"},
+			wantPath: "trim:bottom-right%2Fphoto.jpg",
+		},
+		{
+			name:     "trim top-left tolerance prefix",
+			params:   Params{Image: "trim:top-left:10/photo.jpg"},
+			wantPath: "trim:top-left:10%2Fphoto.jpg",
+		},
+		{
+			name:     "trim tolerance prefix",
+			params:   Params{Image: "trim:10/photo.jpg"},
+			wantPath: "trim:10%2Fphoto.jpg",
+		},
+		{
+			name:     "full-fit-in prefix",
+			params:   Params{Image: "full-fit-in/photo.jpg"},
+			wantPath: "full-fit-in%2Fphoto.jpg",
+		},
+		{
+			name:     "adaptive-fit-in prefix",
+			params:   Params{Image: "adaptive-fit-in/photo.jpg"},
+			wantPath: "adaptive-fit-in%2Fphoto.jpg",
+		},
+		{
+			name:     "adaptive-full-fit-in prefix",
+			params:   Params{Image: "adaptive-full-fit-in/photo.jpg"},
+			wantPath: "adaptive-full-fit-in%2Fphoto.jpg",
+		},
+		{
+			name:     "middle valign prefix",
+			params:   Params{Image: "middle/photo.jpg"},
+			wantPath: "middle%2Fphoto.jpg",
+		},
+		{
+			name:     "filters prefix with filter syntax",
+			params:   Params{Image: "filters:blur(5)/photo.jpg"},
+			wantPath: "filters%3Ablur%285%29%2Fphoto.jpg",
+		},
+		{
+			name:     "filters prefix without parentheses",
+			params:   Params{Image: "filters:foo/photo.jpg"},
+			wantPath: "filters%3Afoo%2Fphoto.jpg",
+		},
+		{
+			name:     "filters prefix without slash",
+			params:   Params{Image: "filters:photo.jpg"},
+			wantPath: "filters%3Aphoto.jpg",
+		},
+		{
+			name:     "bare filters prefix",
+			params:   Params{Image: "filters:"},
+			wantPath: "filters%3A",
+		},
+		{
+			name:     "leading slash",
+			params:   Params{Image: "/photo.jpg"},
+			wantPath: "%2Fphoto.jpg",
+		},
+		{
+			name:     "double leading slash",
+			params:   Params{Image: "//photo.jpg"},
+			wantPath: "%2F%2Fphoto.jpg",
+		},
+		{
+			name:     "literal percent-encoded slash",
+			params:   Params{Image: "100x100%2Fphoto.jpg"},
+			wantPath: "100x100%252Fphoto.jpg",
+		},
+		{
+			name:     "literal percent-encoded filters prefix",
+			params:   Params{Image: "filters%3Afoo/photo.jpg"},
+			wantPath: "filters%253Afoo%2Fphoto.jpg",
+		},
+		{
+			name:     "literal plus sign",
+			params:   Params{Image: "a+b.jpg"},
+			wantPath: "a%2Bb.jpg",
+		},
+		{
+			name:     "ambiguous prefix with plus sign",
+			params:   Params{Image: "100x100/a+b.jpg"},
+			wantPath: "100x100%2Fa%2Bb.jpg",
+		},
+		{
+			name:     "line break in image",
+			params:   Params{Image: "foo\nbar.jpg"},
+			wantPath: "foo%0Abar.jpg",
+		},
+		{
+			name:     "bare dimensions prefix with empty remainder",
+			params:   Params{Image: "100x100/"},
+			wantPath: "100x100%2F",
+		},
+		{
+			name:     "bare leading slash",
+			params:   Params{Image: "/"},
+			wantPath: "%2F",
+		},
+		{
+			name:     "filters prefix with plus sign",
+			params:   Params{Image: "filters:a+b/photo.jpg"},
+			wantPath: "filters%3Aa%2Bb%2Fphoto.jpg",
+		},
+		{
+			name:     "filters prefix alongside active filters",
+			params:   Params{Filters: Filters{{Name: "blur", Args: "5"}}, Image: "filters:foo/photo.jpg"},
+			wantPath: "filters:blur(5)/filters%3Afoo%2Fphoto.jpg",
+		},
+		{
+			name:     "non-hex literal percent",
+			params:   Params{Image: "100%off.jpg"},
+			wantPath: "100%25off.jpg",
+		},
+		{
+			name:     "crlf line break in image",
+			params:   Params{Image: "foo\r\nbar.jpg"},
+			wantPath: "foo%0D%0Abar.jpg",
+		},
+		{
+			name:     "unicode line separator in image",
+			params:   Params{Image: "foo\u2028bar.jpg"},
+			wantPath: "foo%E2%80%A8bar.jpg",
+		},
+		{
+			name:     "padding right and bottom without dimensions",
+			params:   Params{PaddingRight: 10, PaddingBottom: 20, Image: "photo.jpg"},
+			wantPath: "0x0/0x0:10x20/photo.jpg",
+		},
+		{
+			name:     "empty image",
+			params:   Params{},
+			wantPath: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GeneratePath(tt.params)
+			assert.Equal(t, tt.wantPath, got)
+
+			parsed := Parse("unsafe/" + got)
+			expected := tt.params
+			expected.Unsafe = true
+			expected.Path = got
+			assert.Equal(t, expected, parsed)
+		})
+	}
+}
+
+func TestGeneratePathDistinctFromTransformCounterparts(t *testing.T) {
+	pairs := []struct {
+		name string
+		a    Params
+		b    Params
+	}{
+		{
+			name: "dimensions in image vs resize",
+			a:    Params{Image: "100x100/photo.jpg"},
+			b:    Params{Width: 100, Height: 100, Image: "photo.jpg"},
+		},
+		{
+			name: "padding in image vs padding after dimensions",
+			a:    Params{Width: 100, Height: 100, Image: "10x10/photo.jpg"},
+			b:    Params{Width: 100, Height: 100, PaddingLeft: 10, PaddingTop: 10, PaddingRight: 10, PaddingBottom: 10, Image: "photo.jpg"},
+		},
+		{
+			name: "crop in image vs crop",
+			a:    Params{Image: "0x0:100x100/photo.jpg"},
+			b:    Params{CropRight: 100, CropBottom: 100, Image: "photo.jpg"},
+		},
+		{
+			name: "padding right/bottom vs crop right/bottom",
+			a:    Params{PaddingRight: 10, PaddingBottom: 20, Image: "photo.jpg"},
+			b:    Params{CropRight: 10, CropBottom: 20, Image: "photo.jpg"},
+		},
+		{
+			name: "trim bottom-right in image vs trim bottom-right",
+			a:    Params{Image: "trim:bottom-right/photo.jpg"},
+			b:    Params{Trim: true, TrimBy: TrimByBottomRight, Image: "photo.jpg"},
+		},
+		{
+			name: "full-fit-in in image vs full-fit-in",
+			a:    Params{Image: "full-fit-in/photo.jpg"},
+			b:    Params{FitIn: true, FullFitIn: true, Image: "photo.jpg"},
+		},
+		{
+			name: "adaptive-fit-in in image vs adaptive-fit-in",
+			a:    Params{Image: "adaptive-fit-in/photo.jpg"},
+			b:    Params{FitIn: true, AdaptiveFitIn: true, Image: "photo.jpg"},
+		},
+		{
+			name: "adaptive-full-fit-in in image vs adaptive-full-fit-in",
+			a:    Params{Image: "adaptive-full-fit-in/photo.jpg"},
+			b:    Params{FitIn: true, AdaptiveFitIn: true, FullFitIn: true, Image: "photo.jpg"},
+		},
+		{
+			name: "literal percent2F vs slash",
+			a:    Params{Image: "100x100%2Fphoto.jpg"},
+			b:    Params{Image: "100x100/photo.jpg"},
+		},
+		{
+			name: "literal plus vs space",
+			a:    Params{Image: "a+b.jpg"},
+			b:    Params{Image: "a b.jpg"},
+		},
+		{
+			name: "leading slash vs plain",
+			a:    Params{Image: "/photo.jpg"},
+			b:    Params{Image: "photo.jpg"},
+		},
+		{
+			name: "filters prefix in image vs filter",
+			a:    Params{Image: "filters:blur(5)/photo.jpg"},
+			b:    Params{Filters: Filters{{Name: "blur", Args: "5"}}, Image: "photo.jpg"},
+		},
+	}
+
+	for _, tt := range pairs {
+		t.Run(tt.name, func(t *testing.T) {
+			pathA := GeneratePath(tt.a)
+			pathB := GeneratePath(tt.b)
+			assert.NotEqual(t, pathA, pathB)
+		})
+	}
+}
+
+func TestGeneratePathNormalImagesUnchanged(t *testing.T) {
+	// Normal image paths without ambiguous prefixes or special characters must
+	// keep their exact unescaped representation so existing cache keys and
+	// signed URLs do not change.
+	images := []string{
+		"photo.jpg",
+		"dir/photo.jpg",
+		"dir/100x100/photo.jpg",
+		"dir/meta/photo.jpg",
+		"dir/filters:foo/photo.jpg",
+		"100x100.jpg",
+		"meta",
+		"xbox/photo.jpg",
+		"Google Photos/IMG_20180519_191530.jpg",
+		"https://example.com/path/to/photo.jpg",
+		"b64:some-file.jpg",
+	}
+	for _, img := range images {
+		assert.Equal(t, img, GeneratePath(Params{Image: img}), "image %q", img)
+		assert.Equal(t, "100x100/"+img, GeneratePath(Params{Width: 100, Height: 100, Image: img}), "resized image %q", img)
+	}
+}

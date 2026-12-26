@@ -4018,6 +4018,123 @@ func TestSharedResultBlobAfterLeaderRequestDone(t *testing.T) {
 	assert.Equal(t, "result bytes", followerW.Body.String())
 }
 
+func TestResultStorageNoKeyCollisionOnPathRegeneration(t *testing.T) {
+	cases := []struct {
+		name     string
+		reqA     string
+		reqB     string
+		wantA    string
+		wantB    string
+		wantKeyA string
+		wantKeyB string
+	}{
+		{
+			name:     "dimensions prefix in image vs resize",
+			reqA:     "/unsafe/filters:max_age(3600)/100x100/photo.jpg",
+			reqB:     "/unsafe/100x100/photo.jpg",
+			wantA:    "img=100x100/photo.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantB:    "img=photo.jpg,w=100,h=100,pad=0:0,crop=0",
+			wantKeyA: "100x100%2Fphoto.jpg",
+			wantKeyB: "100x100/photo.jpg",
+		},
+		{
+			name:     "padding prefix in image after dimensions vs padding",
+			reqA:     "/unsafe/100x100/filters:max_age(3600)/10x10/photo.jpg",
+			reqB:     "/unsafe/100x100/10x10/photo.jpg",
+			wantA:    "img=10x10/photo.jpg,w=100,h=100,pad=0:0,crop=0",
+			wantB:    "img=photo.jpg,w=100,h=100,pad=10:10,crop=0",
+			wantKeyA: "100x100/10x10%2Fphoto.jpg",
+			wantKeyB: "100x100/10x10/photo.jpg",
+		},
+		{
+			name:     "crop prefix in image vs crop",
+			reqA:     "/unsafe/filters:max_age(3600)/0x0:100x100/photo.jpg",
+			reqB:     "/unsafe/0x0:100x100/photo.jpg",
+			wantA:    "img=0x0:100x100/photo.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantB:    "img=photo.jpg,w=0,h=0,pad=0:0,crop=100",
+			wantKeyA: "0x0:100x100%2Fphoto.jpg",
+			wantKeyB: "0x0:100x100/photo.jpg",
+		},
+		{
+			name:     "padding right and bottom without dimensions vs crop",
+			reqA:     "/unsafe/0x0/0x0:10x20/filters:max_age(3600)/photo.jpg",
+			reqB:     "/unsafe/0x0:10x20/photo.jpg",
+			wantA:    "img=photo.jpg,w=0,h=0,pad=0:10,crop=0",
+			wantB:    "img=photo.jpg,w=0,h=0,pad=0:0,crop=10",
+			wantKeyA: "0x0/0x0:10x20/photo.jpg",
+			wantKeyB: "0x0:10x20/photo.jpg",
+		},
+		{
+			name:     "filters prefix in image vs filters segment",
+			reqA:     "/unsafe/filters:max_age(3600)/filters:foo/photo.jpg",
+			reqB:     "/unsafe/filters:foo/photo.jpg",
+			wantA:    "img=filters:foo/photo.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantB:    "img=photo.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantKeyA: "filters%3Afoo%2Fphoto.jpg",
+			wantKeyB: "filters:foo/photo.jpg",
+		},
+		{
+			name:     "literal percent2F vs slash in regenerated path",
+			reqA:     "/unsafe/filters:max_age(3600)/100x100%252Fphoto.jpg",
+			reqB:     "/unsafe/filters:max_age(3600)/100x100/photo.jpg",
+			wantA:    "img=100x100%2Fphoto.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantB:    "img=100x100/photo.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantKeyA: "100x100%252Fphoto.jpg",
+			wantKeyB: "100x100%2Fphoto.jpg",
+		},
+		{
+			name:     "literal plus vs space in regenerated path",
+			reqA:     "/unsafe/filters:max_age(3600)/a%2Bb.jpg",
+			reqB:     "/unsafe/a+b.jpg",
+			wantA:    "img=a+b.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantB:    "img=a b.jpg,w=0,h=0,pad=0:0,crop=0",
+			wantKeyA: "a%2Bb.jpg",
+			wantKeyB: "a+b.jpg",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resultStore := newMapStore()
+			app := New(
+				WithUnsafe(true),
+				WithLoaders(loaderFunc(func(r *http.Request, key string) (*Blob, error) {
+					return NewBlobFromBytes([]byte(key)), nil
+				})),
+				WithProcessors(processorFunc(func(ctx context.Context, blob *Blob, p imagorpath.Params, load LoadFunc) (*Blob, error) {
+					b, err := blob.ReadAll()
+					if err != nil {
+						return nil, err
+					}
+					out := fmt.Sprintf("img=%s,w=%d,h=%d,pad=%d:%d,crop=%.0f", string(b), p.Width, p.Height, p.PaddingLeft, p.PaddingRight, p.CropRight)
+					return NewBlobFromBytes([]byte(out)), nil
+				})),
+				WithResultStorages(resultStore),
+			)
+			require.NoError(t, app.Startup(context.Background()))
+			defer func() { require.NoError(t, app.Shutdown(context.Background())) }()
+
+			wA := httptest.NewRecorder()
+			app.ServeHTTP(wA, httptest.NewRequest(http.MethodGet, tc.reqA, nil))
+			require.Equal(t, http.StatusOK, wA.Code)
+			assert.Equal(t, tc.wantA, wA.Body.String())
+
+			require.Eventually(t, func() bool {
+				return resultStore.getBlob(tc.wantKeyA) != nil
+			}, time.Second, 5*time.Millisecond)
+
+			wB := httptest.NewRecorder()
+			app.ServeHTTP(wB, httptest.NewRequest(http.MethodGet, tc.reqB, nil))
+			require.Equal(t, http.StatusOK, wB.Code)
+			assert.Equal(t, tc.wantB, wB.Body.String())
+
+			require.Eventually(t, func() bool {
+				return resultStore.getBlob(tc.wantKeyB) != nil
+			}, time.Second, 5*time.Millisecond)
+		})
+	}
+}
+
 func TestSharedResultBlobChecksSourceOncePerFlight(t *testing.T) {
 	now := time.Now()
 	store := &ctxResultStore{

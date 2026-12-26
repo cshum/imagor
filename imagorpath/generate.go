@@ -46,8 +46,8 @@ func GeneratePath(p Params) string {
 	if p.Stretch {
 		parts = append(parts, "stretch")
 	}
-	if p.HFlip || p.Width != 0 || p.VFlip || p.Height != 0 ||
-		p.PaddingLeft > 0 || p.PaddingTop > 0 {
+	hasPadding := p.PaddingLeft > 0 || p.PaddingTop > 0 || p.PaddingRight > 0 || p.PaddingBottom > 0
+	if p.HFlip || p.Width != 0 || p.VFlip || p.Height != 0 || hasPadding {
 		if p.Width < 0 {
 			p.HFlip = !p.HFlip
 			p.Width = -p.Width
@@ -66,7 +66,7 @@ func GeneratePath(p Params) string {
 		parts = append(parts, fmt.Sprintf(
 			"%s%dx%s%d", hFlipStr, p.Width, vFlipStr, p.Height))
 	}
-	if p.PaddingLeft > 0 || p.PaddingTop > 0 || p.PaddingRight > 0 || p.PaddingBottom > 0 {
+	if hasPadding {
 		if p.PaddingLeft == p.PaddingRight && p.PaddingTop == p.PaddingBottom {
 			parts = append(parts, fmt.Sprintf("%dx%d", p.PaddingLeft, p.PaddingTop))
 		} else {
@@ -97,25 +97,44 @@ func GeneratePath(p Params) string {
 		base64.RawURLEncoding.Encode(encoded, []byte(p.Image))
 		parts = append(parts, "b64:"+string(encoded))
 	} else {
-		if strings.Contains(p.Image, "?") ||
-			strings.Contains(p.Image, "(") ||
-			strings.Contains(p.Image, ")") ||
-			strings.Contains(p.Image, ",") ||
-			strings.HasPrefix(p.Image, "trim/") ||
-			strings.HasPrefix(p.Image, "meta/") ||
-			strings.HasPrefix(p.Image, "fit-in/") ||
-			strings.HasPrefix(p.Image, "stretch/") ||
-			strings.HasPrefix(p.Image, "top/") ||
-			strings.HasPrefix(p.Image, "left/") ||
-			strings.HasPrefix(p.Image, "right/") ||
-			strings.HasPrefix(p.Image, "bottom/") ||
-			strings.HasPrefix(p.Image, "center/") ||
-			strings.HasPrefix(p.Image, "smart/") {
-			p.Image = url.PathEscape(p.Image)
-		}
-		parts = append(parts, p.Image)
+		parts = append(parts, escapeImage(p.Image))
 	}
 	return strings.Join(parts, "/")
+}
+
+// escapeImage percent-encodes image when it contains characters or a leading
+// parameter prefix that Parse would otherwise consume or alter.
+func escapeImage(image string) string {
+	if image == "" {
+		return ""
+	}
+	hasFiltersPrefix := strings.HasPrefix(image, "filters:")
+	if hasFiltersPrefix ||
+		strings.ContainsAny(image, "?(),%+") ||
+		strings.ContainsAny(image, lineBreakChars) ||
+		matchesParamsPrefix(image) {
+		// url.PathEscape leaves ':' and '+' unescaped, which parseFilters
+		// ("filters:") and url.QueryUnescape ('+' -> space) in Parse still interpret.
+		escaped := url.PathEscape(image)
+		if hasFiltersPrefix {
+			escaped = "filters%3A" + escaped[len("filters:"):]
+		}
+		return strings.ReplaceAll(escaped, "+", "%2B")
+	}
+	return image
+}
+
+func matchesParamsPrefix(image string) bool {
+	idx := strings.IndexByte(image, '/')
+	if idx < 0 {
+		return false
+	}
+	if idx == 0 {
+		return true
+	}
+	prefix := image[:idx+1]
+	loc := paramsRegex.FindStringSubmatchIndex(prefix)
+	return len(loc) >= 2 && (loc[len(loc)-2] != 0 || loc[len(loc)-1] != len(prefix))
 }
 
 // GenerateUnsafe generate unsafe imagor endpoint by Params struct
