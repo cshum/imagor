@@ -30,7 +30,7 @@ export const faqSchema = {
       name: 'How fast is imagor and what makes it fast?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'imagor is a compiled Go server powered by libvips through vipsgen with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, singleflight request coalescing, and an optional in-memory decoded pixel cache. Published AWS EC2 benchmarks across JPEG, PNG, WebP, and AVIF are available on the Benchmarks page.',
+        text: 'imagor is a compiled Go server powered by libvips through vipsgen with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, singleflight request coalescing, and an optional in-memory pixel cache. See the Benchmarks page for AWS EC2 throughput results across JPEG, PNG, WebP, and AVIF.',
       },
     },
     {
@@ -38,7 +38,7 @@ export const faqSchema = {
       name: 'Does imagor support face detection, object detection, and privacy redaction?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. Standard imagor uses libvips attention heuristics for /smart/ with no ML overhead. The official imagorvision plugin (shumc/imagorvision) embeds an ONNX YuNet face detector enabled by default for /smart/ crops, supports YOLO, RT-DETR, and D-FINE object detection, drives built-in redact(), redact_oval(), and draw_detections() filters, and adds /meta image embeddings (embed()) and classification (classify()).',
+        text: 'Yes. Standard imagor uses libvips attention heuristics for /smart/ with no ML overhead. The official imagorvision plugin (shumc/imagorvision) enables embedded ONNX YuNet face detection by default for /smart/ crops, supports YOLO, RT-DETR, and D-FINE object detection, drives redact() and redact_oval(), and adds /meta image embeddings (embed()) and classification (classify()).',
       },
     },
     {
@@ -46,23 +46,23 @@ export const faqSchema = {
       name: 'Is imagor compatible with thumbor URLs and HMAC signatures?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. imagor adopts the thumbor URL syntax (fit-in, smart, manual crops, alignment, /meta, and filter chains) and defaults to HMAC-SHA1 URL signing with IMAGOR_SECRET, while also supporting SHA256, SHA512, truncated hashes, and expire() timestamps.',
+        text: 'Yes. imagor implements the thumbor URL syntax (fit-in, smart, manual crops, alignment, /meta, and filter chains) and defaults to HMAC-SHA1 signing with IMAGOR_SECRET. It also supports SHA256, SHA512, truncated hashes, and expire() timestamps.',
       },
     },
     {
       '@type': 'Question',
-      name: 'What formats, storage backends, and metadata features are built into imagor?',
+      name: 'What formats, storage backends, and metadata features are built in?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'imagor supports JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF, TIFF, BMP, animated GIF and WebP, ICC color profiles, and UltraHDR gain map preservation, with MozJPEG and ImageMagick Docker variants. It includes built-in HTTP, local filesystem, AWS S3 (with multi-bucket loader routing), and Google Cloud Storage loaders, source storages, and result storages, plus /meta Exif, blurhash(), thumbhash(), avgcolor(), filter reports, and custom MetadataAnnotator plugins.',
+        text: 'imagor handles JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF, TIFF, BMP, animated GIF and WebP, ICC color profiles, and UltraHDR gain maps, with MozJPEG and ImageMagick Docker variants. It includes built-in HTTP, filesystem, AWS S3, and Google Cloud Storage loaders and storages, plus /meta Exif, blurhash(), thumbhash(), avgcolor(), filter reports, and custom MetadataAnnotator plugins.',
       },
     },
     {
       '@type': 'Question',
-      name: 'Are imagor and its official plugins completely open source?',
+      name: 'Are imagor and its official plugins open source?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Yes. imagor and imagorvideo are open source under the Apache 2.0 License, and imagorvision is open source under the MIT License. All of them work both as standalone Docker servers and embeddable Go libraries.',
+        text: 'Yes. imagor and imagorvideo are licensed under Apache 2.0, and imagorvision is licensed under MIT. All of them run as standalone Docker servers or embeddable Go libraries.',
       },
     },
   ],
@@ -83,7 +83,7 @@ imagor is a fast, secure image processing server and Go library.
 imagor uses one of the most efficient image processing libraries,
 [libvips](https://github.com/libvips/libvips) with the Go binding [vipsgen](https://github.com/cshum/vipsgen). It is typically 4-8x [faster](https://github.com/libvips/libvips/wiki/Speed-and-memory-use) than using the quickest ImageMagick settings.
 imagor implements libvips [streaming](https://www.libvips.org/2019/11/29/True-streaming-for-libvips.html) to facilitate parallel processing pipelines and achieve high network throughput.
-[Benchmarks](./benchmarks) show imagor is one of the fastest image processing servers.
+[Benchmarks](./benchmarks.mdx) show imagor is one of the fastest image processing servers.
 
 imagor supports a wide range of image-processing use cases, available as a HTTP server with first-class Docker support. It adopts the thumbor URL syntax representing a high-performance drop-in replacement.
 
@@ -131,33 +131,39 @@ http://localhost:8000/unsafe/fit-in/200x150/filters:fill(yellow):watermark(raw.g
 - [**imagorvision**](./imagorvision.mdx) - ONNX Runtime face and object detection, privacy redaction, image embeddings, and classification
 - [**imagorvideo**](./imagorvideo.md) - FFmpeg video thumbnails, animated GIF/WebP previews, and video metadata
 
-## Key Capabilities
-
-- **Streaming libvips engine.** Compiled Go binary with JPEG and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory pixel cache](./in-memory-cache.md).
-- **Broad format and color support.** Built-in JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF (`page()`, `dpi()`), TIFF, BMP, animated GIF and WebP, ICC color profiles (`to_colorspace()`), UltraHDR gain map preservation, and optional [MozJPEG](./mozjpeg-support.md) and [ImageMagick](./imagemagick-support.md) Docker variants.
-- **Face detection, object detection, and redaction.** Default libvips attention smart crop in core, plus [imagorvision](./imagorvision.mdx) for embedded ONNX YuNet face detection, YOLO, RT-DETR, and D-FINE object detection, `redact()` and `redact_oval()` privacy anonymization, and `/meta` `embed()` and `classify()` annotations.
-- **Built-in loaders, storage, and security.** Native HTTP, [Filesystem](./storage-filesystem.md), [AWS S3](./storage-s3.md) (with multi-bucket loader routing), and [Google Cloud Storage](./storage-gcloud.md) loaders, source storages, and result storages, paired with HMAC-SHA1, SHA256, and SHA512 signing, `expire()`, and dial-time SSRF network blocking.
-- **Rich compositing, metadata, and video.** Pango `text()` typography, nested `image()` pipelines with blend modes, `/meta` Exif, `blurhash()`, `thumbhash()`, `avgcolor()`, filter reports, custom `MetadataAnnotator` plugins, and [imagorvideo](./imagorvideo.md) for FFmpeg video thumbnails and animated GIF/WebP previews, and video metadata.
-- **Open-source server and Go library.** Apache 2.0 core (`imagor`, `imagorvideo`) and MIT vision plugin (`imagorvision`), runnable standalone in Docker or embedded in Go via `imagor.New` with pluggable `Loader`, `Storage`, `Processor`, `Detector`, and `MetadataAnnotator` interfaces.
-
 ## FAQ
 
-### How fast is imagor and what makes it fast?
+<details>
+<summary>How fast is imagor and what makes it fast?</summary>
 
-imagor is a compiled Go server powered by libvips through [vipsgen](https://github.com/cshum/vipsgen) with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory decoded pixel cache](./in-memory-cache.md). Published AWS EC2 benchmarks across JPEG, PNG, WebP, and AVIF are available on the [Benchmarks](./benchmarks.mdx) page.
+imagor is a compiled Go server powered by libvips through [vipsgen](https://github.com/cshum/vipsgen) with native streaming I/O, JPEG DCT and static WebP shrink-on-load, Highway SIMD vectorization, `singleflight` request coalescing, and an optional [in-memory pixel cache](./in-memory-cache.md). See the [Benchmarks](./benchmarks.mdx) page for AWS EC2 throughput results across JPEG, PNG, WebP, and AVIF.
 
-### Does imagor support face detection, object detection, and privacy redaction?
+</details>
 
-Yes. Standard imagor uses libvips attention heuristics for `/smart/` with no ML overhead. The official [imagorvision](./imagorvision.mdx) plugin (`shumc/imagorvision`) embeds an ONNX YuNet face detector enabled by default for `/smart/` crops, supports YOLO, RT-DETR, and D-FINE object detection, drives built-in `redact()`, `redact_oval()`, and `draw_detections()` filters, and adds `/meta` image embeddings (`embed()`) and classification (`classify()`).
+<details>
+<summary>Does imagor support face detection, object detection, and privacy redaction?</summary>
 
-### Is imagor compatible with thumbor URLs and HMAC signatures?
+Yes. Standard imagor uses libvips attention heuristics for `/smart/` with no ML overhead. The official [imagorvision](./imagorvision.mdx) plugin (`shumc/imagorvision`) enables embedded ONNX YuNet face detection by default for `/smart/` crops, supports YOLO, RT-DETR, and D-FINE object detection, drives `redact()` and `redact_oval()`, and adds `/meta` image embeddings (`embed()`) and classification (`classify()`).
 
-Yes. imagor adopts the thumbor URL syntax (`fit-in`, `smart`, manual crops, alignment, `/meta`, and filter chains) and defaults to HMAC-SHA1 URL signing with `IMAGOR_SECRET`, while also supporting SHA256, SHA512, truncated hashes, and `expire()` timestamps.
+</details>
 
-### What formats, storage backends, and metadata features are built into imagor?
+<details>
+<summary>Is imagor compatible with thumbor URLs and HMAC signatures?</summary>
 
-imagor supports JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF, TIFF, BMP, animated GIF and WebP, ICC color profiles, and UltraHDR gain map preservation, with MozJPEG and ImageMagick Docker variants. It includes built-in HTTP, local filesystem, AWS S3 (with multi-bucket loader routing), and Google Cloud Storage loaders, source storages, and result storages, plus `/meta` Exif, `blurhash()`, `thumbhash()`, `avgcolor()`, filter reports, and custom `MetadataAnnotator` plugins.
+Yes. imagor implements the thumbor URL syntax (`fit-in`, `smart`, manual crops, alignment, `/meta`, and filter chains) and defaults to HMAC-SHA1 signing with `IMAGOR_SECRET`. It also supports SHA256, SHA512, truncated hashes, and `expire()` timestamps.
 
-### Are imagor and its official plugins completely open source?
+</details>
 
-Yes. imagor and [imagorvideo](./imagorvideo.md) are open source under the Apache 2.0 License, and [imagorvision](./imagorvision.mdx) is open source under the MIT License. All of them work both as standalone Docker servers and embeddable Go libraries.
+<details>
+<summary>What formats, storage backends, and metadata features are built in?</summary>
+
+imagor handles JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF, TIFF, BMP, animated GIF and WebP, ICC color profiles, and UltraHDR gain maps, with [MozJPEG](./mozjpeg-support.md) and [ImageMagick](./imagemagick-support.md) Docker variants. It includes built-in HTTP, [filesystem](./storage-filesystem.md), [AWS S3](./storage-s3.md), and [Google Cloud Storage](./storage-gcloud.md) loaders and storages, plus [`/meta`](./metadata-and-exif.md) Exif, `blurhash()`, `thumbhash()`, `avgcolor()`, filter reports, and custom `MetadataAnnotator` plugins.
+
+</details>
+
+<details>
+<summary>Are imagor and its official plugins open source?</summary>
+
+Yes. imagor and [imagorvideo](./imagorvideo.md) are licensed under Apache 2.0, and [imagorvision](./imagorvision.mdx) is licensed under MIT. All of them run as standalone Docker servers or embeddable Go libraries.
+
+</details>
