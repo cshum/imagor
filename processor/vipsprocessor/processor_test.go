@@ -1357,6 +1357,11 @@ func TestProcessor(t *testing.T) {
 			assert.Len(t, m.DetectedRegions, 2,
 				"meta+redact() should return detected regions")
 		})
+		t.Run("meta with redact_oval filter has regions", func(t *testing.T) {
+			m := readMeta("meta/filters:redact_oval()/gopher-front.png")
+			assert.Len(t, m.DetectedRegions, 2,
+				"meta+redact_oval() should return detected regions")
+		})
 	})
 	t.Run("meta avgcolor filter", func(t *testing.T) {
 		processor := NewProcessor()
@@ -1725,7 +1730,7 @@ func TestNormalizeSrgb(t *testing.T) {
 	defer img.Close()
 	require.True(t, img.HasICCProfile(), "test image must have an embedded ICC profile")
 
-	normalizeSrgb(img)
+	require.NoError(t, normalizeSrgb(img))
 	assert.Equal(t, vips.InterpretationSrgb, img.Interpretation(),
 		"normalizeSrgb must convert ICC-profiled image to sRGB")
 

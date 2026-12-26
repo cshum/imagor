@@ -15,7 +15,7 @@ import (
 //  2. Colourspace reinterprets the pixel data as sRGB (no profile required).
 //     This catches images with a known non-sRGB interpretation but no embedded
 //     profile, and also acts as a fallback if IccTransform failed.
-func normalizeSrgb(img *vips.Image) {
+func normalizeSrgb(img *vips.Image) error {
 	if img.HasICCProfile() {
 		opts := &vips.IccTransformOptions{
 			Embedded: true,
@@ -27,8 +27,9 @@ func normalizeSrgb(img *vips.Image) {
 		_ = img.IccTransform("srgb", opts)
 	}
 	if img.Interpretation() != vips.InterpretationSrgb {
-		_ = img.Colourspace(vips.InterpretationSrgb, nil)
+		return img.Colourspace(vips.InterpretationSrgb, nil)
 	}
+	return nil
 }
 
 // newColorImage creates a solid color vips.Image with the given RGBA color and dimensions.

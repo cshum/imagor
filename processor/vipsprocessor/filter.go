@@ -432,7 +432,7 @@ func sharpen(ctx context.Context, img *vips.Image, _ imagor.LoadFunc, args ...st
 }
 
 func stripIcc(_ context.Context, img *vips.Image, _ imagor.LoadFunc, _ ...string) (processed bool, err error) {
-	normalizeSrgb(img)
+	_ = normalizeSrgb(img)
 	return true, img.RemoveICCProfile()
 }
 
@@ -545,7 +545,7 @@ func avgColorRGB(img *vips.Image) ([]float64, error) {
 		return nil, err
 	}
 	defer thumb.Close()
-	normalizeSrgb(thumb)
+	_ = normalizeSrgb(thumb)
 	if thumb.HasAlpha() {
 		// Flatten against white so transparent pixels don't skew the average dark.
 		if err := thumb.Flatten(&vips.FlattenOptions{Background: []float64{255, 255, 255}}); err != nil {
@@ -598,7 +598,7 @@ func blurHash(_ context.Context, img *vips.Image, xComponents, yComponents int) 
 		return "", err
 	}
 	defer thumb.Close()
-	normalizeSrgb(thumb)
+	_ = normalizeSrgb(thumb)
 	if thumb.HasAlpha() {
 		if err := thumb.Flatten(nil); err != nil {
 			return "", err
@@ -634,7 +634,7 @@ func thumbHash(_ context.Context, img *vips.Image) (string, error) {
 		return "", err
 	}
 	defer thumb.Close()
-	normalizeSrgb(thumb)
+	_ = normalizeSrgb(thumb)
 	if err := thumb.ThumbnailImage(100, &vips.ThumbnailImageOptions{Size: vips.SizeDown}); err != nil {
 		return "", err
 	}

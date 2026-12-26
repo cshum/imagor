@@ -35,6 +35,24 @@ func WithDetectors(ds ...imagor.Detector) Option {
 	}
 }
 
+// WithMetadataAnnotator appends a MetadataAnnotator to the processor.
+// Passing nil is a no-op.
+func WithMetadataAnnotator(a imagor.MetadataAnnotator) Option {
+	return WithMetadataAnnotators(a)
+}
+
+// WithMetadataAnnotators appends multiple MetadataAnnotators to the processor.
+// Nil entries are skipped.
+func WithMetadataAnnotators(as ...imagor.MetadataAnnotator) Option {
+	return func(v *Processor) {
+		for _, a := range as {
+			if a != nil {
+				v.Annotators = append(v.Annotators, a)
+			}
+		}
+	}
+}
+
 // WithDetectorProbeSize sets the maximum dimension (width or height) of the
 // downscaled probe image passed to the Detector for smart crop detection.
 // Keeping the probe small (~400 px) gives roughly a 10x speed-up over

@@ -175,7 +175,7 @@ http://localhost:8000/unsafe/500x250/smart/filters:redact_oval(black)/IMAGE     
 
 imagorface exposes detected face regions through imagor's [metadata](./metadata-and-exif.md) endpoint. Each region is returned in absolute pixel coordinates relative to the output image, along with a detection score and label.
 
-Detection only runs when the URL semantically requests it — via `smart`, `draw_detections()`, or `redact()`.
+Detection runs only when the URL requests `smart`, `draw_detections()`, `redact()`, or `redact_oval()`.
 
 Add `/meta` right after the URL signature hash:
 

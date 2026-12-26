@@ -133,7 +133,7 @@ func (v *Processor) loadOrCache(
 		default:
 			// Raw pixels (BlobTypeMemory) — fastest cache-hit path.
 			// Normalize to sRGB before WriteToMemory
-			normalizeSrgb(img)
+			_ = normalizeSrgb(img)
 			bands := img.Bands()
 			buf, err = img.WriteToMemory()
 			img.Close()
