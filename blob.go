@@ -242,6 +242,9 @@ type hybridReadSeeker struct {
 
 // Read implements the io.Reader interface.
 func (h *hybridReadSeeker) Read(p []byte) (n int, err error) {
+	if h.closed {
+		return 0, io.ErrClosedPipe
+	}
 	n, err = h.reader.Read(p)
 	h.pos += int64(n)
 	return

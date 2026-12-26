@@ -821,15 +821,23 @@ func TestFanoutReleaseWhileReaderWaitingReturnsEOF(t *testing.T) {
 	require.Equal(t, []byte("hello"), first)
 	require.NoError(t, <-writeErr)
 
+	// Ensure readAll has queued "hello" on r2 before spawning r2's reader.
+	r2Internal := r2.(*reader)
+	require.Eventually(t, func() bool {
+		return len(r2Internal.channel) == 1
+	}, time.Second, time.Millisecond)
+
 	// r1 is waiting with n=0; r2 reads "hello" (n=5) into a 10-byte buffer and
 	// loops to wait for more bytes. Release must terminate both with clean EOF.
 	type readResult struct {
 		data []byte
 		err  error
 	}
+	r1Started := make(chan struct{})
 	done1 := make(chan readResult, 1)
 	done2 := make(chan readResult, 1)
 	go func() {
+		close(r1Started)
 		data, err := io.ReadAll(r1)
 		done1 <- readResult{data: data, err: err}
 	}()
@@ -843,6 +851,14 @@ func TestFanoutReleaseWhileReaderWaitingReturnsEOF(t *testing.T) {
 		rest, err := io.ReadAll(r2)
 		done2 <- readResult{data: append(buf[:n], rest...), err: err}
 	}()
+
+	<-r1Started
+	// Wait until r2 has drained "hello" from r2.channel, guaranteeing it read
+	// size == 100 and entered the waiting loop before Release runs.
+	require.Eventually(t, func() bool {
+		return len(r2Internal.channel) == 0
+	}, time.Second, time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
 
 	require.NoError(t, factory.Release())
 	_ = pw.Close()

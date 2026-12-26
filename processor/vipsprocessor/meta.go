@@ -238,6 +238,9 @@ func (v *Processor) processMeta(
 			}
 		}
 	}
+	if srcErr := srcReads.err(); srcErr != nil {
+		return nil, srcErr
+	}
 	m.Filters = reports.report()
 	return imagor.NewBlobFromJsonMarshal(m), nil
 }

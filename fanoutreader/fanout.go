@@ -99,13 +99,12 @@ func (f *Fanout) readAll() {
 			bn = b[:n]
 		}
 		f.lock.Lock()
-		f.current += n
-
 		// Check again after acquiring write lock in case Release was called
 		if f.released {
 			f.lock.Unlock()
 			break
 		}
+		f.current += n
 
 		if e != nil {
 			if e == io.EOF {
@@ -186,6 +185,9 @@ func (r *reader) Read(p []byte) (n int, err error) {
 	r.fanout.lock.RUnlock()
 	for {
 		if r.current >= size {
+			if n > 0 {
+				return n, nil
+			}
 			if e != nil {
 				return 0, e
 			}
@@ -200,13 +202,7 @@ func (r *reader) Read(p []byte) (n int, err error) {
 					size = r.fanout.size
 					r.fanout.lock.RUnlock()
 					if r.current >= size {
-						if n > 0 {
-							return n, nil
-						}
-						if e != nil {
-							return 0, e
-						}
-						return 0, io.EOF
+						continue
 					}
 					return n, io.ErrClosedPipe
 				}

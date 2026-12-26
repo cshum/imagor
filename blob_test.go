@@ -902,7 +902,9 @@ func TestHybridReadSeeker_SeekAfterClose(t *testing.T) {
 		},
 	}
 	require.NoError(t, h.Close())
-	_, err := h.Seek(0, io.SeekStart)
+	_, err := h.Read(make([]byte, 4))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+	_, err = h.Seek(0, io.SeekStart)
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 	assert.False(t, opened)
 }

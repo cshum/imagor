@@ -107,6 +107,7 @@ func TestMetaPropagatesSourceReadError(t *testing.T) {
 		{name: "avgcolor", path: "meta/filters:avgcolor()/demo1.jpg"},
 		{name: "blurhash", path: "meta/filters:blurhash(2,2)/demo1.jpg"},
 		{name: "thumbhash", path: "meta/filters:thumbhash()/demo1.jpg"},
+		{name: "trim", path: "meta/trim/demo1.jpg"},
 		{
 			name:      "detector",
 			path:      "meta/smart/demo1.jpg",
@@ -123,4 +124,18 @@ func TestMetaPropagatesSourceReadError(t *testing.T) {
 			assert.Nil(t, out)
 		})
 	}
+}
+
+type lateSourceErr struct{ err error }
+
+func (l *lateSourceErr) Err() error { return l.err }
+
+func TestContextSourceReadErrRepeatable(t *testing.T) {
+	ctx, tracker := withSourceReadTracker(context.Background())
+	src := &lateSourceErr{}
+	trackSourceRead(ctx, src)
+
+	assert.NoError(t, tracker.err())
+	src.err = io.ErrUnexpectedEOF
+	assert.ErrorIs(t, tracker.err(), io.ErrUnexpectedEOF)
 }

@@ -586,10 +586,25 @@ func TestSeekStream_ReadBufferWriteError(t *testing.T) {
 	buf := make([]byte, 8)
 	n, err = s.Read(buf)
 	assert.ErrorIs(t, err, io.ErrShortWrite)
+	assert.ErrorIs(t, s.Err(), io.ErrShortWrite)
 	assert.Equal(t, 4, n)
 	assert.Equal(t, "2345", string(buf[:n]))
 	assert.Equal(t, int64(6), s.Size())
 	pos, seekErr := s.Seek(0, io.SeekCurrent)
 	require.NoError(t, seekErr)
 	assert.Equal(t, int64(6), pos)
+
+	t.Run("prefers source read error over buffer write error in Err", func(t *testing.T) {
+		wantErr := errors.New("upstream reset")
+		src := &scriptedReadCloser{steps: []readStep{
+			{data: []byte("01234567"), err: wantErr},
+		}}
+		s2 := New(src, NewMemoryBuffer(4))
+		defer s2.Close()
+
+		n, err := s2.Read(make([]byte, 8))
+		assert.ErrorIs(t, err, io.ErrShortWrite)
+		assert.ErrorIs(t, s2.Err(), wantErr)
+		assert.Equal(t, 4, n)
+	})
 }
