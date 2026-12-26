@@ -42,16 +42,6 @@ Start the server. The embedded YuNet face detector is enabled by default:
 docker run -p 8000:8000 shumc/imagorvision -imagor-unsafe
 ```
 
-## Docker Variants
-
-`imagorvision` publishes three Docker image families:
-
-- `shumc/imagorvision` and `ghcr.io/cshum/imagorvision`: default variant. Recommended baseline.
-- `ghcr.io/cshum/imagorvision-mozjpeg`: `mozjpeg` variant for deployments that want the MozJPEG-backed JPEG stack.
-- `ghcr.io/cshum/imagorvision-magick`: `magick` variant for deployments that need ImageMagick support.
-
-All variants include ONNX Runtime and the embedded YuNet face detector.
-
 Original image:
 
 ```text
@@ -216,6 +206,16 @@ VISION_CACHE_TTL=1h    # cache TTL (0 keeps entries until evicted by capacity)
 ```
 
 Detectors key on source `imagePath`, and `draw_detections()`, `redact()`, and `redact_oval()` bypass the cache. Annotators key on a SHA-256 hash of the processed pixel buffer, dimensions, and canonical filter arguments, so different crops or `classify(top_k)` values never collide.
+
+## Docker Variants
+
+`imagorvision` publishes three Docker image families:
+
+- `shumc/imagorvision` and `ghcr.io/cshum/imagorvision`: default variant. Recommended baseline.
+- `ghcr.io/cshum/imagorvision-mozjpeg`: `mozjpeg` variant for deployments that want the MozJPEG-backed JPEG stack.
+- `ghcr.io/cshum/imagorvision-magick`: `magick` variant for deployments that need ImageMagick support.
+
+All variants include ONNX Runtime and the embedded YuNet face detector.
 
 ## Docker Compose Example
 
