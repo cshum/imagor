@@ -29,11 +29,6 @@ export default function Root({ children }: PropsWithChildren): JSX.Element {
       description:
         'Full imagor filter reference for format conversion, quality, watermarking, text overlays, color operations, metadata, and output control.',
     },
-    '/imagorvision': {
-      title: 'imagorvision | ONNX face and object detection, smart crop, redaction | imagor docs',
-      description:
-        'Extends imagor with ONNX Runtime face and object detection for smart crop, privacy redaction, and detected region metadata.',
-    },
     '/imagorface': {
       title: 'imagorface | face detection, smart crop, redaction | imagor docs',
       description:

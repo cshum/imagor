@@ -12,6 +12,72 @@ keywords:
   - imagor meta annotations
 ---
 
+import Head from '@docusaurus/Head';
+
+export const faqSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: [
+    {
+      '@type': 'Question',
+      name: 'Does imagor support face detection?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Yes. Through imagorvision, imagor embeds an ONNX YuNet face detector that is enabled by default in shumc/imagorvision, with no external API calls.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'Does imagorvision work with Thumbor smart crop URLs?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Yes. Detected faces and objects automatically anchor the standard /smart/ URL syntax in place of libvips attention heuristics.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'Does imagorvision support privacy redaction and object detection?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Yes. redact() and redact_oval() blur, pixelate, or fill detected regions, and -vision-object-model adds YOLO, RT-DETR, and D-FINE object detection.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'Can imagorvision compute image embeddings or classification labels?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Yes. -vision-embed-model enables filters:embed() for CLIP, SigLIP, or DINOv2 embeddings and -vision-classify-model enables filters:classify([top_k]) on /meta requests through the imagor MetadataAnnotator interface.',
+      },
+    },
+  ],
+};
+
+<Head>
+  <title>imagorvision | ONNX face and object detection, embeddings, redaction | imagor docs</title>
+  <meta
+    name="keywords"
+    content="imagorvision, imagor face detection, imagor object detection, imagor image embeddings, imagor image classification, imagor onnx, imagor smart crop, imagor privacy redaction, imagor meta annotations"
+  />
+  <meta
+    property="og:title"
+    content="imagorvision | ONNX face and object detection, embeddings, redaction"
+  />
+  <meta
+    property="og:description"
+    content="Extends imagor with ONNX Runtime face detection, object detection, image embeddings, and image classification for smart crop, privacy redaction, and /meta annotations."
+  />
+  <meta
+    name="twitter:title"
+    content="imagorvision | ONNX face and object detection, embeddings, redaction"
+  />
+  <meta
+    name="twitter:description"
+    content="Extends imagor with ONNX Runtime face detection, object detection, image embeddings, and image classification for smart crop, privacy redaction, and /meta annotations."
+  />
+  <script type="application/ld+json">{JSON.stringify(faqSchema)}</script>
+</Head>
+
 # imagorvision
 
 [![Test Status](https://github.com/cshum/imagorvision/workflows/test/badge.svg)](https://github.com/cshum/imagorvision/actions/workflows/test.yml)
@@ -270,3 +336,21 @@ The table below lists `imagorvision` flags and environment variables. See [Confi
 | `-vision-threads` | `VISION_THREADS` | `1` | ONNX Runtime intra-op threads per session. |
 | `-vision-cache-size` | `VISION_CACHE_SIZE` | `0` | Per-detector or per-annotator result cache capacity in entries (`0` disables caching). |
 | `-vision-cache-ttl` | `VISION_CACHE_TTL` | `0` | Result cache TTL (`0` keeps entries until evicted by capacity). |
+
+## FAQ
+
+### Does imagor support face detection?
+
+Yes. Through `imagorvision`, imagor embeds an ONNX YuNet face detector that is enabled by default in `shumc/imagorvision`, with no external API calls.
+
+### Does imagorvision work with Thumbor smart crop URLs?
+
+Yes. Detected faces and objects automatically anchor the standard `/smart/` URL syntax in place of libvips attention heuristics.
+
+### Does imagorvision support privacy redaction and object detection?
+
+Yes. `redact()` and `redact_oval()` blur, pixelate, or fill detected regions, and `-vision-object-model` adds YOLO, RT-DETR, and D-FINE object detection.
+
+### Can imagorvision compute image embeddings or classification labels?
+
+Yes. `-vision-embed-model` enables `filters:embed()` for CLIP, SigLIP, or DINOv2 embeddings and `-vision-classify-model` enables `filters:classify([top_k])` on `/meta` requests through the imagor `MetadataAnnotator` interface.

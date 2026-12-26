@@ -144,7 +144,7 @@ http://localhost:8000/unsafe/meta/filters:avgcolor()/raw.githubusercontent.com/c
 
 ## Custom Metadata Annotators
 
-Plugins implementing the [`MetadataAnnotator`](https://github.com/cshum/imagor/blob/master/annotator.go) interface can attach custom fields (such as OCR text, image embeddings, classification labels, or quality scores) to `/meta` responses. See [imagorvision](./imagorvision.md#metadata-annotations) for built-in ONNX image embeddings (`embed()`) and image classification (`classify()`). An annotator runs only when a `/meta` URL includes a filter matching its name, and its result is returned under `annotations`:
+Plugins implementing the [`MetadataAnnotator`](https://github.com/cshum/imagor/blob/master/annotator.go) interface can attach custom fields (such as OCR text, image embeddings, classification labels, or quality scores) to `/meta` responses. See [imagorvision](./imagorvision.mdx#metadata-annotations) for built-in ONNX image embeddings (`embed()`) and image classification (`classify()`). An annotator runs only when a `/meta` URL includes a filter matching its name, and its result is returned under `annotations`:
 
 ```text
 http://localhost:8000/unsafe/meta/filters:ocr()/raw.githubusercontent.com/cshum/imagor/master/testdata/gopher.png
