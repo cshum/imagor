@@ -24,7 +24,7 @@ import (
 )
 
 // Version imagor version
-const Version = "1.10.8"
+const Version = "1.11.0"
 
 // Loader image loader interface
 type Loader interface {
