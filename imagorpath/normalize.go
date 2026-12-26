@@ -118,6 +118,8 @@ func escape(s string, shouldEscape func(c byte) bool) string {
 	return string(t)
 }
 
+const lineBreakChars = "\r\n\v\f\u0085\u2028\u2029"
+
 var breaksCleaner = strings.NewReplacer(
 	"\r\n", "",
 	"\r", "",
