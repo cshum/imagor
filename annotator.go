@@ -12,9 +12,10 @@ import "context"
 // rules and returns an error on violation.
 //
 // imagePath identifies the source image (for example, the URL path). Because
-// blob carries the processed image, implementations that cache results should
-// include the processed dimensions, transforms, and args in their cache key
-// rather than keying on imagePath alone.
+// blob carries the processed pixels rather than raw URL transform parameters,
+// implementations that cache results should key on the processed pixel buffer
+// (such as a content hash of blob.Memory() with dimensions and args) rather
+// than imagePath alone.
 //
 // blob is a BlobTypeMemory blob created with NewBlobFromMemory carrying
 // row-major 8-bit sRGB or sRGBA pixels of the processed image (after resize,

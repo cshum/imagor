@@ -194,8 +194,13 @@ func (v *Processor) Process(
 		}
 	}
 
+	var annotators map[string]imagor.MetadataAnnotator
+	if p.Meta {
+		annotators = v.annotatorMap()
+	}
+
 	// Decode constraints also report into the map for the dispatch loop.
-	img, err := v.loadAndProcess(ctx, blob, p, load, reports)
+	img, err := v.loadAndProcess(ctx, blob, p, load, reports, annotators)
 	if err != nil {
 		// A failed source read surfaces as a decode error; the read decides the status.
 		if srcErr := srcReads.err(); srcErr != nil {
@@ -210,7 +215,7 @@ func (v *Processor) Process(
 
 	// Handle metadata response
 	if p.Meta {
-		return v.processMeta(ctx, img, p, params.format, reports, srcReads)
+		return v.processMeta(ctx, img, p, params.format, reports, srcReads, annotators)
 	}
 
 	// Strip the embedded ICC color profile before export when requested directly
@@ -407,7 +412,7 @@ func (v *Processor) applyAutoFormatFallback(img *vips.Image, params *exportParam
 // loadAndProcess loads the image from blob and applies all transformations
 func (v *Processor) loadAndProcess(
 	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
-	reports *filterReports,
+	reports *filterReports, annotators map[string]imagor.MetadataAnnotator,
 ) (*vips.Image, error) {
 	if c, ok := parseColorImage(p.Image); ok {
 		w, h := p.Width, p.Height
@@ -438,7 +443,7 @@ func (v *Processor) loadAndProcess(
 				zap.Any("color", c))
 		}
 		// thumbnail=true: image is already at target size, skip resize/crop
-		if err := v.applyTransformations(ctx, img, p, load, true, false, false, nil, reports); err != nil {
+		if err := v.applyTransformations(ctx, img, p, load, true, false, false, nil, reports, annotators); err != nil {
 			img.Close()
 			return nil, WrapErr(err)
 		}
@@ -467,7 +472,7 @@ func (v *Processor) loadAndProcess(
 	if p.Smart && len(v.Detectors) > 0 {
 		thumbnailNotSupported = true
 	}
-	if p.Meta && v.metaNeedsRandomAccess(p) {
+	if p.Meta && v.metaNeedsRandomAccess(p, annotators) {
 		thumbnailNotSupported = true
 	}
 	if p.FitIn && !p.FullFitIn {
@@ -749,7 +754,7 @@ func (v *Processor) loadAndProcess(
 			})
 		}
 	}
-	if err := v.applyTransformations(ctx, img, p, load, thumbnail, stretch, upscale, focalRects, reports); err != nil {
+	if err := v.applyTransformations(ctx, img, p, load, thumbnail, stretch, upscale, focalRects, reports, annotators); err != nil {
 		return nil, WrapErr(err)
 	}
 
@@ -759,7 +764,7 @@ func (v *Processor) loadAndProcess(
 // applyTransformations applies all image transformations (crop, resize, flip, filters)
 func (v *Processor) applyTransformations(
 	ctx context.Context, img *vips.Image, p imagorpath.Params, load imagor.LoadFunc, thumbnail, stretch, upscale bool, focalRects []focal,
-	reports *filterReports,
+	reports *filterReports, annotators map[string]imagor.MetadataAnnotator,
 ) error {
 	var (
 		origWidth  = float64(img.Width())
@@ -952,7 +957,7 @@ func (v *Processor) applyTransformations(
 		if v.disableFilters[filter.Name] {
 			continue
 		}
-		if p.Meta && v.annotators[filter.Name] != nil {
+		if p.Meta && annotators[filter.Name] != nil {
 			continue
 		}
 		fn := v.Filters[filter.Name]

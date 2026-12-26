@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cshum/imagor"
@@ -22,9 +26,9 @@ import (
 type stubAnnotator struct {
 	name        string
 	startupErr  error
-	startupCnt  int
-	shutdownCnt int
-	calls       int
+	startupCnt  atomic.Int64
+	shutdownCnt atomic.Int64
+	calls       atomic.Int64
 	fn          func(ctx context.Context, imagePath string, blob *imagor.Blob, args string) (any, error)
 	onStartup   func(ctx context.Context) error
 	onShutdown  func(ctx context.Context)
@@ -33,7 +37,7 @@ type stubAnnotator struct {
 func (s *stubAnnotator) Name() string { return s.name }
 
 func (s *stubAnnotator) Startup(ctx context.Context) error {
-	s.startupCnt++
+	s.startupCnt.Add(1)
 	if s.onStartup != nil {
 		return s.onStartup(ctx)
 	}
@@ -41,7 +45,7 @@ func (s *stubAnnotator) Startup(ctx context.Context) error {
 }
 
 func (s *stubAnnotator) Annotate(ctx context.Context, imagePath string, blob *imagor.Blob, args string) (any, error) {
-	s.calls++
+	s.calls.Add(1)
 	if s.fn != nil {
 		return s.fn(ctx, imagePath, blob, args)
 	}
@@ -49,7 +53,7 @@ func (s *stubAnnotator) Annotate(ctx context.Context, imagePath string, blob *im
 }
 
 func (s *stubAnnotator) Shutdown(ctx context.Context) error {
-	s.shutdownCnt++
+	s.shutdownCnt.Add(1)
 	if s.onShutdown != nil {
 		s.onShutdown(ctx)
 	}
@@ -121,18 +125,18 @@ func TestAnnotatorExecutionAndPixelExport(t *testing.T) {
 
 		// Plain /meta must not invoke annotator.
 		_, raw := getMeta(t, app, "/unsafe/meta/gopher-front.png")
-		assert.Zero(t, ocr.calls)
+		assert.Zero(t, ocr.calls.Load())
 		assert.NotContains(t, raw, "annotations")
 
 		// Non-/meta image request with matching filter name must not invoke annotator.
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/unsafe/100x100/filters:ocr()/gopher-front.png", nil))
 		require.Equal(t, http.StatusOK, w.Code)
-		assert.Zero(t, ocr.calls)
+		assert.Zero(t, ocr.calls.Load())
 
 		// /meta with matching filter invokes annotator.
 		meta, _ := getMeta(t, app, "/unsafe/meta/filters:ocr()/gopher-front.png")
-		assert.Equal(t, 1, ocr.calls)
+		assert.Equal(t, int64(1), ocr.calls.Load())
 		assert.Equal(t, map[string]any{"ocr": "hello"}, meta.Annotations)
 		assert.Equal(t, []FilterReport{{Name: "ocr", Processed: true}}, meta.Filters)
 	})
@@ -322,7 +326,7 @@ func TestAnnotatorExecutionAndPixelExport(t *testing.T) {
 			imagorpath.Parse("meta/filters:ocr()/demo1.jpg"), nil)
 		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		assert.Nil(t, out)
-		assert.Zero(t, ocr.calls)
+		assert.Zero(t, ocr.calls.Load())
 	})
 
 	t.Run("enforces MaxResolution before running annotators", func(t *testing.T) {
@@ -347,7 +351,7 @@ func TestAnnotatorExecutionAndPixelExport(t *testing.T) {
 				w := httptest.NewRecorder()
 				app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
 				assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
-				assert.Zero(t, ocr.calls)
+				assert.Zero(t, ocr.calls.Load())
 			})
 		}
 	})
@@ -603,9 +607,9 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "model missing")
 		assert.Equal(t, 1, det.startupCnt)
-		assert.Equal(t, 1, a1.startupCnt)
-		assert.Equal(t, 1, a2.startupCnt)
-		assert.Zero(t, a3.startupCnt)
+		assert.Equal(t, int64(1), a1.startupCnt.Load())
+		assert.Equal(t, int64(1), a2.startupCnt.Load())
+		assert.Zero(t, a3.startupCnt.Load())
 		assert.Equal(t, []string{"first", "detector"}, shutdownOrder)
 
 		processorLock.RLock()
@@ -616,9 +620,9 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		// rolled-back plugins or shut down unstarted plugins.
 		require.NoError(t, p.Shutdown(context.Background()))
 		assert.Equal(t, 1, det.shutdownCnt)
-		assert.Equal(t, 1, a1.shutdownCnt)
-		assert.Zero(t, a2.shutdownCnt)
-		assert.Zero(t, a3.shutdownCnt)
+		assert.Equal(t, int64(1), a1.shutdownCnt.Load())
+		assert.Zero(t, a2.shutdownCnt.Load())
+		assert.Zero(t, a3.shutdownCnt.Load())
 
 		processorLock.RLock()
 		assert.Equal(t, countBefore, processorCount)
@@ -653,7 +657,7 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		err := p.Startup(ctx)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 1, det.shutdownCnt)
-		assert.Equal(t, 1, a1.shutdownCnt)
+		assert.Equal(t, int64(1), a1.shutdownCnt.Load())
 		assert.NoError(t, detShutdownCtxErr, "rollback must pass non-canceled ctx to detector Shutdown")
 		assert.NoError(t, a1ShutdownCtxErr, "rollback must pass non-canceled ctx to annotator Shutdown")
 	})
@@ -680,7 +684,7 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		buf, readErr := out.ReadAll()
 		require.NoError(t, readErr)
 		require.NoError(t, json.Unmarshal(buf, &meta))
-		assert.Zero(t, a1.calls)
+		assert.Zero(t, a1.calls.Load())
 		assert.Empty(t, meta.Annotations)
 		assert.Empty(t, meta.Filters)
 
@@ -703,14 +707,14 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		stoppedProc.AddMetadataAnnotator(a4)
 		require.NoError(t, stoppedProc.Shutdown(context.Background()))
 		assert.Equal(t, []string{"ocr", "detector"}, shutdownOrder, "Shutdown must run started plugins in LIFO order only")
-		assert.Zero(t, a4.shutdownCnt, "plugin added after Startup must not be shut down")
+		assert.Zero(t, a4.shutdownCnt.Load(), "plugin added after Startup must not be shut down")
 
 		out, err = stoppedProc.Process(context.Background(), blob, params, nil)
 		require.NoError(t, err)
 		buf, readErr = out.ReadAll()
 		require.NoError(t, readErr)
 		require.NoError(t, json.Unmarshal(buf, &meta))
-		assert.Zero(t, a3.calls)
+		assert.Zero(t, a3.calls.Load())
 		assert.Empty(t, meta.Annotations)
 		assert.Empty(t, meta.Filters)
 	})
@@ -733,8 +737,8 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 			imagor.WithMetadataAnnotator(a1),
 			imagor.WithMetadataAnnotators(nil, a2),
 		)
-		assert.Equal(t, 1, a1.startupCnt)
-		assert.Equal(t, 1, a2.startupCnt)
+		assert.Equal(t, int64(1), a1.startupCnt.Load())
+		assert.Equal(t, int64(1), a2.startupCnt.Load())
 
 		meta, _ := getMeta(t, app, "/unsafe/meta/filters:ocr():embed()/gopher-front.png")
 		assert.Equal(t, map[string]any{
@@ -743,7 +747,96 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		}, meta.Annotations)
 
 		require.NoError(t, app.Shutdown(context.Background()))
-		assert.Equal(t, 1, a1.shutdownCnt)
-		assert.Equal(t, 1, a2.shutdownCnt)
+		assert.Equal(t, int64(1), a1.shutdownCnt.Load())
+		assert.Equal(t, int64(1), a2.shutdownCnt.Load())
+	})
+
+	t.Run("concurrent meta requests alongside Shutdown are race-free", func(t *testing.T) {
+		imgBytes, err := os.ReadFile(filepath.Join(testDataDir, "gopher-front.png"))
+		require.NoError(t, err)
+
+		entered := make(chan struct{})
+		var enteredOnce sync.Once
+		annot := &stubAnnotator{
+			name: "ocr",
+			fn: func(_ context.Context, _ string, _ *imagor.Blob, _ string) (any, error) {
+				enteredOnce.Do(func() { close(entered) })
+				return "ok", nil
+			},
+		}
+		p := NewProcessor(WithMetadataAnnotator(annot))
+		require.NoError(t, p.Startup(context.Background()))
+
+		params := imagorpath.Parse("meta/filters:ocr()/gopher-front.png")
+		const (
+			workers    = 8
+			iterations = 10
+		)
+		var (
+			wg        sync.WaitGroup
+			errCh     = make(chan error, workers*iterations)
+			annotated atomic.Int64
+		)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range iterations {
+					out, procErr := p.Process(context.Background(), imagor.NewBlobFromBytes(imgBytes), params, nil)
+					if procErr != nil {
+						errCh <- procErr
+						return
+					}
+					buf, readErr := out.ReadAll()
+					if readErr != nil {
+						errCh <- readErr
+						return
+					}
+					var meta Metadata
+					if umErr := json.Unmarshal(buf, &meta); umErr != nil {
+						errCh <- umErr
+						return
+					}
+					if len(meta.Annotations) > 0 {
+						annotated.Add(1)
+						if meta.Annotations["ocr"] != "ok" || len(meta.Filters) != 1 || meta.Filters[0].Name != "ocr" || !meta.Filters[0].Processed {
+							errCh <- fmt.Errorf("inconsistent annotated /meta snapshot: annotations=%v filters=%v", meta.Annotations, meta.Filters)
+							return
+						}
+					} else if len(meta.Filters) != 0 {
+						errCh <- fmt.Errorf("inconsistent post-shutdown /meta snapshot: annotations=%v filters=%v", meta.Annotations, meta.Filters)
+						return
+					}
+				}
+			}()
+		}
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-entered:
+		case <-done:
+		}
+		require.NoError(t, p.Shutdown(context.Background()))
+		<-done
+		close(errCh)
+		for e := range errCh {
+			require.NoError(t, e)
+		}
+		assert.Greater(t, annotated.Load(), int64(0))
+		assert.Equal(t, int64(1), annot.shutdownCnt.Load())
+
+		// Post-shutdown request sees nil annotator map cleanly.
+		out, err := p.Process(context.Background(), imagor.NewBlobFromBytes(imgBytes), params, nil)
+		require.NoError(t, err)
+		buf, err := out.ReadAll()
+		require.NoError(t, err)
+		var meta Metadata
+		require.NoError(t, json.Unmarshal(buf, &meta))
+		assert.Empty(t, meta.Annotations)
+		assert.Empty(t, meta.Filters)
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cshum/imagor"
@@ -67,7 +68,7 @@ type Processor struct {
 	CacheFormat    imagor.BlobType // BlobTypeMemory (default, raw pixels), BlobTypeWEBP, BlobTypePNG
 
 	disableFilters   map[string]bool
-	annotators       map[string]imagor.MetadataAnnotator
+	annotators       atomic.Pointer[map[string]imagor.MetadataAnnotator]
 	startedPlugins   []interface{ Shutdown(context.Context) error }
 	startCount       int
 	cache            *imageCache
@@ -247,7 +248,9 @@ func (v *Processor) Startup(ctx context.Context) error {
 		}
 		started = append(started, a)
 	}
-	v.annotators = annotMap
+	if len(annotMap) > 0 {
+		v.annotators.Store(&annotMap)
+	}
 	v.startedPlugins = started
 	v.startCount = 1
 	return nil
@@ -269,7 +272,7 @@ func (v *Processor) Shutdown(ctx context.Context) error {
 	if v.startCount > 0 {
 		return nil
 	}
-	v.annotators = nil
+	v.annotators.Store(nil)
 	started := v.startedPlugins
 	v.startedPlugins = nil
 	for i := len(started) - 1; i >= 0; i-- {

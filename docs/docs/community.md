@@ -18,7 +18,6 @@ keywords:
 
 - [**imagorvideo**](./imagorvideo.md) — Video thumbnail server using ffmpeg C bindings
 - [**imagorvision**](./imagorvision.md) — ONNX Runtime face and object detection for smart crop and privacy redaction
-- [**imagorface**](./imagorface.md) — Lightweight pure-Go Pigo face detection for smart crop and privacy redaction
 
 ## Libraries
 
@@ -32,6 +31,7 @@ keywords:
 - [**codedoga/imagor-toy**](https://github.com/codedoga/imagor-toy) - A ReactJS based app to play with Imagor
 - [**cshum/imagor-base**](https://github.com/cshum/imagor-base) - Shared Docker base images for imagor-family projects
 - [**cshum/imagor-mcp**](./imagor-mcp.md) — An MCP server and skill for composing imagor URLs from a layout description
+- [**cshum/imagorface**](./imagorface.md) — Lightweight pure-Go Pigo face detection alternative to imagorvision
 
 ## Blog Posts & Articles
 

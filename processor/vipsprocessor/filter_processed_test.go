@@ -368,7 +368,7 @@ func TestDisableFilters(t *testing.T) {
 		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
 			"/unsafe/meta/filters:ocr()/Canon_40D.jpg", nil))
 		require.Equal(t, 200, w.Code)
-		require.Zero(t, annotator.calls, "disabled annotator must not be called")
+		require.Zero(t, annotator.calls.Load(), "disabled annotator must not be called")
 
 		var raw map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))

@@ -83,6 +83,13 @@ func (v *Processor) AddMetadataAnnotator(a imagor.MetadataAnnotator) {
 	}
 }
 
+func (v *Processor) annotatorMap() map[string]imagor.MetadataAnnotator {
+	if p := v.annotators.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // prepareAnnotatorBlob exports img as an 8-bit sRGB or sRGBA BlobTypeMemory blob
 // for MetadataAnnotator plugins (frame 0 only for multi-page or animated images).
 func prepareAnnotatorBlob(img *vips.Image) (*imagor.Blob, error) {

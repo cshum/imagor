@@ -96,7 +96,9 @@ func (v *Processor) metaNeedsDetection(p imagorpath.Params) bool {
 // metaNeedsRandomAccess reports whether /meta processing will read pixels
 // across two or more pixel-reading metadata consumers, which would exhaust
 // libvips sequential access.
-func (v *Processor) metaNeedsRandomAccess(p imagorpath.Params) bool {
+func (v *Processor) metaNeedsRandomAccess(
+	p imagorpath.Params, annotators map[string]imagor.MetadataAnnotator,
+) bool {
 	consumers := 0
 	if len(v.Detectors) > 0 && v.metaNeedsDetection(p) {
 		consumers++
@@ -110,7 +112,7 @@ func (v *Processor) metaNeedsRandomAccess(p imagorpath.Params) bool {
 		case "avgcolor", "blurhash", "thumbhash":
 			consumers++
 		default:
-			if v.annotators[f.Name] != nil {
+			if annotators[f.Name] != nil {
 				hasAnnotator = true
 			}
 		}
@@ -127,6 +129,7 @@ func (v *Processor) metaNeedsRandomAccess(p imagorpath.Params) bool {
 func (v *Processor) processMeta(
 	ctx context.Context, img *vips.Image, p imagorpath.Params, format vips.ImageType,
 	reports *filterReports, srcReads *contextSourceRead,
+	annotators map[string]imagor.MetadataAnnotator,
 ) (*imagor.Blob, error) {
 	if _, err := v.CheckResolution(img, nil); err != nil {
 		return nil, err
@@ -180,7 +183,7 @@ func (v *Processor) processMeta(
 			}
 			m.ThumbHash = hash
 		default:
-			a := v.annotators[f.Name]
+			a := annotators[f.Name]
 			if a == nil {
 				continue
 			}

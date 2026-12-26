@@ -82,7 +82,7 @@ func (v *Processor) loadFilterImage(
 
 	if v.cache == nil || blob == nil || !sizeKnown || imagorpath.HasCacheBypass(params) ||
 		params.Width > v.CacheMaxWidth || params.Height > v.CacheMaxHeight {
-		return v.loadAndProcess(ctx, blob, params, load, reports)
+		return v.loadAndProcess(ctx, blob, params, load, reports, nil)
 	}
 
 	memBlob, origBlob, err := v.loadOrCache(blob, url, 1, nil)
@@ -92,9 +92,9 @@ func (v *Processor) loadFilterImage(
 
 	if origBlob != nil || memBlob == nil {
 		// Animated source or cache miss — run pipeline on original blob.
-		return v.loadAndProcess(ctx, blob, params, load, reports)
+		return v.loadAndProcess(ctx, blob, params, load, reports, nil)
 	}
-	return v.loadAndProcess(ctx, memBlob, params, load, reports)
+	return v.loadAndProcess(ctx, memBlob, params, load, reports, nil)
 }
 
 // fullDimRegex, dimSegmentRegex, ResolveFullDim and ResolveFullDimensions moved
