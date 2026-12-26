@@ -17,7 +17,7 @@ keywords:
 [![Test Status](https://github.com/cshum/imagorvision/workflows/test/badge.svg)](https://github.com/cshum/imagorvision/actions/workflows/test.yml)
 [![Docker Hub](https://img.shields.io/badge/docker-shumc/imagorvision-blue.svg)](https://hub.docker.com/r/shumc/imagorvision/) <iframe src="https://ghbtns.com/github-btn.html?user=cshum&repo=imagorvision&type=star&count=true" frameBorder="0" scrolling="0" width="110" height="20" title="Star cshum/imagorvision on GitHub"></iframe>
 
-`imagorvision` adds ONNX Runtime face detection, object detection, image embeddings, and image classification to imagor. It includes an embedded YuNet face detector enabled by default for smart cropping and privacy redaction, and loads external ONNX models for object detection (YOLOX, YOLOv8, YOLOv9, YOLO11, YOLO12, YOLOv5, YOLOv10, RT-DETR, and D-FINE), image embeddings (`embed()`), and image classification (`classify()`).
+`imagorvision` adds ONNX Runtime face detection, object detection, image embeddings, and image classification to imagor. It includes an embedded YuNet face detector enabled by default for smart cropping and privacy redaction, and loads external ONNX models for object detection (YOLO, RT-DETR, and D-FINE), image embeddings (`embed()`), and image classification (`classify()`).
 
 - **Face and object smart crop.** Detected faces and objects replace libvips attention heuristics as the smart crop anchor.
 - **Privacy redaction.** Blur, pixelate, or fill detected regions with `redact()` and `redact_oval()`.
@@ -90,7 +90,7 @@ http://localhost:8000/unsafe/500x250/smart/filters:redact_oval()/https://raw.git
 
 ## Object Detection
 
-Mount a directory containing any supported ONNX object model (YOLOX, YOLOv8, YOLOv9, YOLO11, YOLO12, YOLOv5, YOLOv10, RT-DETR, or D-FINE) and pass `-vision-object-model`. `imagorvision` detects the model architecture, input size, and default score threshold automatically. The embedded face detector stays enabled alongside `-vision-object-model` by default:
+Mount a directory containing any supported ONNX object model (YOLO, RT-DETR, or D-FINE) and pass `-vision-object-model`. `imagorvision` detects the model architecture, input size, and default score threshold automatically. The embedded face detector stays enabled alongside `-vision-object-model` by default:
 
 ```bash
 docker run -p 8000:8000 \
