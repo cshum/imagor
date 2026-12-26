@@ -55,6 +55,9 @@ Full documentation is available at [docs.imagor.net](https://docs.imagor.net).
 - [Storage](https://docs.imagor.net/storage)
 - [Security](https://docs.imagor.net/security)
 - [Configuration](https://docs.imagor.net/configuration)
-- [imagorvision (Face & Object Detection, Embeddings)](https://docs.imagor.net/imagorvision)
-- [imagorvideo (Video Thumbnails)](https://docs.imagor.net/imagorvideo)
 - [Benchmarks](https://docs.imagor.net/benchmarks)
+
+### Plugins
+
+- [imagorvision](https://docs.imagor.net/imagorvision): ONNX Runtime face and object detection, privacy redaction, embeddings, and classification
+- [imagorvideo](https://docs.imagor.net/imagorvideo): FFmpeg video thumbnails and animated clips
