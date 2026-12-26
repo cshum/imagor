@@ -59,5 +59,5 @@ Full documentation is available at [docs.imagor.net](https://docs.imagor.net).
 
 ### Plugins
 
-- [imagorvision](https://docs.imagor.net/imagorvision) - ONNX Runtime face and object detection, privacy redaction, image embeddings, and classification
+- [imagorvision](https://docs.imagor.net/imagorvision) - ONNX face/object detection, redaction, embeddings, and classification
 - [imagorvideo](https://docs.imagor.net/imagorvideo) - FFmpeg video thumbnails, animated GIF/WebP previews, and video metadata
