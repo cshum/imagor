@@ -30,7 +30,7 @@ type Detector interface {
 }
 
 // DetectorAdder is implemented by processors that accept one or more Detectors.
-// imagorface and other detector plugins use this interface to wire a detector
+// imagorvision, imagorface, and other detector plugins use this interface to wire a detector
 // into a processor without importing the processor package directly.
 type DetectorAdder interface {
 	AddDetector(Detector)
