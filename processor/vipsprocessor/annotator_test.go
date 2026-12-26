@@ -17,6 +17,7 @@ import (
 	"github.com/cshum/imagor"
 	"github.com/cshum/imagor/imagorpath"
 	"github.com/cshum/imagor/storage/filestorage"
+	"github.com/cshum/vipsgen/v2/vips818"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -838,5 +839,140 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 		require.NoError(t, json.Unmarshal(buf, &meta))
 		assert.Empty(t, meta.Annotations)
 		assert.Empty(t, meta.Filters)
+	})
+
+	t.Run("nil detectors and annotators are skipped across Startup, Detect, and Shutdown", func(t *testing.T) {
+		det := &stubDetector{regions: []imagor.DetectorRegion{
+			{Left: 0.1, Top: 0.1, Right: 0.4, Bottom: 0.4, Name: "face"},
+		}}
+		annot := &stubAnnotator{
+			name: "ocr",
+			fn:   func(_ context.Context, _ string, _ *imagor.Blob, _ string) (any, error) { return "ok", nil },
+		}
+		p := NewProcessor()
+		p.Detectors = []imagor.Detector{nil, det}
+		p.Annotators = []imagor.MetadataAnnotator{nil, annot}
+		require.NoError(t, p.Startup(context.Background()))
+		defer func() { require.NoError(t, p.Shutdown(context.Background())) }()
+
+		app := imagor.New(
+			imagor.WithLoaders(filestorage.New(testDataDir)),
+			imagor.WithProcessors(p),
+			imagor.WithUnsafe(true),
+		)
+		meta, _ := getMeta(t, app, "/unsafe/meta/smart/filters:ocr()/gopher-front.png")
+		require.Len(t, meta.DetectedRegions, 1)
+		assert.Equal(t, "ok", meta.Annotations["ocr"])
+	})
+
+	t.Run("failed Startup closes newly created cache and rolls back started detector", func(t *testing.T) {
+		det1 := &trackingDetector{}
+		det2 := &trackingDetector{startupErr: errors.New("det2 boom")}
+		p := NewProcessor(
+			WithCacheSize(1024*1024),
+			WithDetectors(det1, det2),
+		)
+		err := p.Startup(context.Background())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "det2 boom")
+		assert.Equal(t, 1, det1.shutdownCnt)
+		assert.Nil(t, p.cache)
+	})
+
+	t.Run("context canceled between annotators aborts before second annotator", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		a1 := &stubAnnotator{
+			name: "first",
+			fn: func(_ context.Context, _ string, _ *imagor.Blob, _ string) (any, error) {
+				cancel()
+				return "done", nil
+			},
+		}
+		a2 := &stubAnnotator{
+			name: "second",
+			fn:   func(_ context.Context, _ string, _ *imagor.Blob, _ string) (any, error) { return "should-not-run", nil },
+		}
+		p := NewProcessor(WithMetadataAnnotators(a1, a2))
+		require.NoError(t, p.Startup(context.Background()))
+		defer func() { require.NoError(t, p.Shutdown(context.Background())) }()
+
+		imgBytes, err := os.ReadFile(filepath.Join(testDataDir, "gopher-front.png"))
+		require.NoError(t, err)
+		_, err = p.Process(ctx, imagor.NewBlobFromBytes(imgBytes), imagorpath.Parse("meta/filters:first():second()/gopher-front.png"), nil)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, int64(1), a1.calls.Load())
+		assert.Zero(t, a2.calls.Load())
+	})
+}
+
+func TestPrepareAnnotatorBlobFormats(t *testing.T) {
+	t.Run("16-bit ushort sRGB shifts cleanly to 8-bit uchar", func(t *testing.T) {
+		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 3})
+		require.NoError(t, err)
+		defer img.Close()
+		require.NoError(t, img.Linear([]float64{1, 1, 1}, []float64{65535, 32768, 0}, nil))
+		require.NoError(t, img.Cast(vips.BandFormatUshort, nil))
+		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
+		require.NoError(t, err)
+		defer srgb.Close()
+
+		blob, err := prepareAnnotatorBlob(srgb)
+		require.NoError(t, err)
+		buf, w, h, bands, ok := blob.Memory()
+		require.True(t, ok)
+		assert.Equal(t, 4, w)
+		assert.Equal(t, 4, h)
+		assert.Equal(t, 3, bands)
+		require.Len(t, buf, 4*4*3)
+		assert.Equal(t, []byte{255, 128, 0}, buf[:3])
+	})
+
+	t.Run("float sRGB casts to 8-bit uchar", func(t *testing.T) {
+		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 3})
+		require.NoError(t, err)
+		defer img.Close()
+		require.NoError(t, img.Linear([]float64{1, 1, 1}, []float64{10, 20, 30}, nil))
+		require.NoError(t, img.Cast(vips.BandFormatFloat, nil))
+		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
+		require.NoError(t, err)
+		defer srgb.Close()
+
+		blob, err := prepareAnnotatorBlob(srgb)
+		require.NoError(t, err)
+		buf, _, _, bands, ok := blob.Memory()
+		require.True(t, ok)
+		assert.Equal(t, 3, bands)
+		assert.Equal(t, []byte{10, 20, 30}, buf[:3])
+	})
+
+	t.Run("extra channels above 4 are truncated to 4 bands", func(t *testing.T) {
+		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 5})
+		require.NoError(t, err)
+		defer img.Close()
+		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
+		require.NoError(t, err)
+		defer srgb.Close()
+
+		blob, err := prepareAnnotatorBlob(srgb)
+		require.NoError(t, err)
+		buf, w, h, bands, ok := blob.Memory()
+		require.True(t, ok)
+		assert.Equal(t, 4, w)
+		assert.Equal(t, 4, h)
+		assert.Equal(t, 4, bands)
+		assert.Len(t, buf, 4*4*4)
+	})
+
+	t.Run("fewer than 3 bands returns error", func(t *testing.T) {
+		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 2})
+		require.NoError(t, err)
+		defer img.Close()
+		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
+		require.NoError(t, err)
+		defer srgb.Close()
+
+		_, err = prepareAnnotatorBlob(srgb)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unexpected band count 2")
 	})
 }

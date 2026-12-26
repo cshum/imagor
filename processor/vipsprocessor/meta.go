@@ -112,18 +112,16 @@ func (v *Processor) metaNeedsRandomAccess(
 		case "avgcolor", "blurhash", "thumbhash":
 			consumers++
 		default:
-			if annotators[f.Name] != nil {
+			if !hasAnnotator && annotators[f.Name] != nil {
 				hasAnnotator = true
+				consumers++
 			}
 		}
 		if consumers >= 2 {
 			return true
 		}
 	}
-	if hasAnnotator {
-		consumers++
-	}
-	return consumers >= 2
+	return false
 }
 
 func (v *Processor) processMeta(
