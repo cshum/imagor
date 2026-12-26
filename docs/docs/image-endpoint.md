@@ -96,7 +96,9 @@ Control where the auto-crop is anchored using `HALIGN` and `VALIGN`:
 
 ### Smart Crop
 
-`smart` uses focal point detection to find the most visually important part of the image for cropping:
+`smart` uses focal point detection to find the most visually important part of the image for cropping. By default, imagor runs libvips attention-based focal point detection with zero ML overhead.
+
+With the [imagorvision](./imagorvision.mdx) plugin (`shumc/imagorvision`), the same `/smart/` URL anchors the crop using embedded ONNX YuNet face detection (enabled by default) and optional YOLO, RT-DETR, or D-FINE object detection. `imagorvision` also enables `redact()`, `redact_oval()`, and `draw_detections()`.
 
 ```
 /unsafe/400x400/smart/IMAGE

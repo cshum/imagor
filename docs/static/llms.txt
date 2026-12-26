@@ -1,0 +1,39 @@
+# imagor
+
+> imagor is a self-hosted, open-source (Apache 2.0) Go image processing server and embeddable Go library powered by libvips streaming through vipsgen. It uses Thumbor-compatible URLs and HMAC signing (SHA1, SHA256, SHA512), supports JPEG, PNG, WebP, AVIF, JPEG XL, HEIF, SVG, PDF, TIFF, BMP, animated GIF and WebP, ICC color profiles, and UltraHDR gain map preservation, and includes built-in HTTP, local filesystem, AWS S3, and Google Cloud Storage loaders, source storages, and result storages with request coalescing and an optional decoded-pixel cache. Official open-source plugins extend the same server and URL pipeline: imagorvision (MIT) adds ONNX Runtime face detection (embedded YuNet enabled by default), object detection (YOLO, RT-DETR, D-FINE), privacy redaction (`redact()`, `redact_oval()`), and `/meta` image embeddings (`embed()`) and classification (`classify()`), while imagorvideo (Apache 2.0) adds FFmpeg video thumbnail and animated clip extraction.
+
+## Core Documentation
+
+- [Getting Started](https://docs.imagor.net/): Quick start with Docker, key capabilities, sample URLs, FAQ, and overview of imagor and its plugins.
+- [Image Endpoint](https://docs.imagor.net/image-endpoint/): Thumbor-compatible URL syntax for resizing, cropping, fit-in, padding, trim, flip, smart crop, and source URIs.
+- [Filters](https://docs.imagor.net/filters/): Full filter reference including format conversion, quality, watermark, nested `image()` pipelines, Pango `text()`, color profiles, `redact()`, `redact_oval()`, `draw_detections()`, and `expire()`.
+- [Configuration](https://docs.imagor.net/configuration/): Complete reference for command-line flags, environment variables, libvips settings, and Prometheus metrics.
+
+## Storage and Security
+
+- [Storage](https://docs.imagor.net/storage/): Overview of loaders, source storages, and result storages.
+- [Filesystem Storage](https://docs.imagor.net/storage-filesystem/): Local disk loader, source storage, and result storage configuration.
+- [AWS S3 Storage](https://docs.imagor.net/storage-s3/): S3 and S3-compatible loader, storage, result storage, and multi-bucket loader routing.
+- [Google Cloud Storage](https://docs.imagor.net/storage-gcloud/): GCS loader, source storage, and result storage configuration.
+- [HTTP Loader](https://docs.imagor.net/loader-http/): Remote URL loading, allowed sources, proxies, header forwarding, and dial-time SSRF network blocks.
+- [Storage Path Style](https://docs.imagor.net/storage-path-style/): Key normalization and result path layout options.
+- [Security](https://docs.imagor.net/security/): HMAC-SHA1, SHA256, and SHA512 URL signing, truncated hashes, URL expiration, SVG sanitization, and production hardening.
+
+## Advanced Features
+
+- [Metadata and Exif](https://docs.imagor.net/metadata-and-exif/): `/meta` and `/params` endpoints, Exif extraction, filter execution reports, `blurhash()`, `thumbhash()`, `avgcolor()`, and custom `MetadataAnnotator` plugins.
+- [Benchmarks](https://docs.imagor.net/benchmarks/): Reproducible AWS EC2 `c7i.large` throughput benchmarks across JPEG, PNG, WebP, and AVIF.
+- [In-Memory Cache](https://docs.imagor.net/in-memory-cache/): Decoded pixel LRU cache to skip repeated I/O and decoding for hot source images.
+- [Color Image](https://docs.imagor.net/color-image/): Generating solid color or transparent canvas images with `color:<color>`.
+- [Nested Path](https://docs.imagor.net/nested-path/): Composing sub-pipelines inside `image()` filters.
+- [POST Upload](https://docs.imagor.net/post-upload/): Direct image processing via HTTP POST for trusted internal environments.
+- [MozJPEG Support](https://docs.imagor.net/mozjpeg-support/): Docker variant built with MozJPEG for smaller JPEG output.
+- [ImageMagick Support](https://docs.imagor.net/imagemagick-support/): Docker variant built with ImageMagick loader support.
+
+## Plugins and Ecosystem
+
+- [imagorvision](https://docs.imagor.net/imagorvision/): ONNX Runtime plugin with embedded YuNet face detection, YOLO, RT-DETR, and D-FINE object detection, `redact()` and `redact_oval()` privacy redaction, and `/meta` image embeddings (`embed()`) and classification (`classify()`).
+- [imagorvideo](https://docs.imagor.net/imagorvideo/): FFmpeg C bindings plugin for video thumbnail extraction and animated GIF or WebP clips.
+- [imagorface](https://docs.imagor.net/imagorface/): Lightweight pure-Go Pigo face detection alternative without ONNX Runtime.
+- [MCP](https://docs.imagor.net/mcp/): Model Context Protocol server and skill for composing imagor URLs.
+- [Community](https://docs.imagor.net/community/): Official plugins, framework integrations (Symfony, Laravel), `vipsgen`, and community projects.

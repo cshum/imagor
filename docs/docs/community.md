@@ -17,7 +17,7 @@ keywords:
 ## Official Plugins
 
 - [**imagorvideo**](./imagorvideo.md) — Video thumbnail server using ffmpeg C bindings
-- [**imagorvision**](./imagorvision.md) — ONNX Runtime face and object detection for smart crop and privacy redaction
+- [**imagorvision**](./imagorvision.mdx) — ONNX Runtime face and object detection for smart crop and privacy redaction
 
 ## Libraries
 

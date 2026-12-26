@@ -15,7 +15,7 @@ keywords:
 [![Docker Hub](https://img.shields.io/badge/docker-shumc/imagorface-blue.svg)](https://hub.docker.com/r/shumc/imagorface/) <iframe src="https://ghbtns.com/github-btn.html?user=cshum&repo=imagorface&type=star&count=true" frameBorder="0" scrolling="0" width="110" height="20" title="Star cshum/imagorface on GitHub"></iframe>
 
 :::tip Looking for ONNX face and object detection?
-For higher-accuracy face detection (embedded YuNet enabled by default) and ONNX object detection (YOLO, RT-DETR, D-FINE), use [imagorvision](./imagorvision.md). `imagorface` remains available as a lightweight pure-Go Pigo alternative with no ONNX Runtime dependency.
+For higher-accuracy face detection (embedded YuNet enabled by default) and ONNX object detection (YOLO, RT-DETR, D-FINE), use [imagorvision](./imagorvision.mdx). `imagorface` remains available as a lightweight pure-Go Pigo alternative with no ONNX Runtime dependency.
 :::
 
 imagorface brings fast, on-the-fly face detection to imagor. Built on [pigo](https://github.com/esimov/pigo) PICO cascade classifier, it detects faces in images and wires into the imagor pipeline for face-centred smart crop and privacy redaction — all self-hosted with no third-party API calls.
