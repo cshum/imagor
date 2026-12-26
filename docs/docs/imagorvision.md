@@ -144,7 +144,7 @@ When `-vision-object-model` is set, `redact()` and `redact_oval()` obscure both 
 
 ## Metadata
 
-Prepend `/meta` to inspect detected regions as JSON in output-image pixel coordinates. Detection runs only when the URL requests `smart`, `draw_detections()`, or `redact()`:
+Prepend `/meta` to inspect detected regions as JSON in output-image pixel coordinates. Detection runs only when the URL requests `smart`, `draw_detections()`, `redact()`, or `redact_oval()`:
 
 ```text
 http://localhost:8000/unsafe/meta/smart/https://raw.githubusercontent.com/cshum/imagorvision/main/testdata/people.jpg

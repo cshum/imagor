@@ -141,3 +141,25 @@ http://localhost:8000/unsafe/meta/filters:avgcolor()/raw.githubusercontent.com/c
   "average_color": { "r": 99, "g": 172, "b": 229 }
 }
 ```
+
+## Custom Metadata Annotators
+
+Plugins implementing the [`MetadataAnnotator`](https://github.com/cshum/imagor/blob/master/annotator.go) interface can attach custom fields (such as OCR text, image embeddings, classification labels, or quality scores) to `/meta` responses. An annotator runs only when a `/meta` URL includes a filter matching its name, and its result is returned under `annotations`:
+
+```text
+http://localhost:8000/unsafe/meta/filters:ocr()/raw.githubusercontent.com/cshum/imagor/master/testdata/gopher.png
+```
+
+```jsonc
+{
+  // ...
+  "annotations": {
+    "ocr": { "text": "hello world" }
+  },
+  "filters": [
+    { "name": "ocr", "processed": true }
+  ]
+}
+```
+
+Annotator filters respect `-vips-disable-filters` and `-vips-max-filter-ops`.

@@ -272,6 +272,12 @@ func TestDisableFilters(t *testing.T) {
 	detector := &stubDetector{regions: []imagor.DetectorRegion{{
 		Left: 0.1, Top: 0.1, Right: 0.4, Bottom: 0.6, Name: "face",
 	}}}
+	annotator := &stubAnnotator{
+		name: "ocr",
+		fn: func(_ context.Context, _ string, _ *imagor.Blob, _ string) (any, error) {
+			return map[string]string{"text": "hello"}, nil
+		},
+	}
 	app := imagor.New(
 		imagor.WithLoaders(loaderFunc(func(r *http.Request, image string) (blob *imagor.Blob, err error) {
 			image, _ = fileLoader.Path(image)
@@ -284,7 +290,8 @@ func TestDisableFilters(t *testing.T) {
 		imagor.WithLogger(zap.NewNop()),
 		imagor.WithProcessors(NewProcessor(
 			WithDetector(detector),
-			WithDisableFilters("avgcolor", "blurhash", "format", "strip_exif", "redact"))),
+			WithMetadataAnnotator(annotator),
+			WithDisableFilters("avgcolor", "blurhash", "format", "strip_exif", "redact", "redact_oval", "ocr"))),
 	)
 	require.NoError(t, app.Startup(context.Background()))
 
@@ -341,6 +348,36 @@ func TestDisableFilters(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
 		require.Empty(t, meta.DetectedRegions, "redact is disabled, so detection does not run")
+	})
+
+	t.Run("redact_oval does not trigger detection", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+			"/unsafe/meta/filters:redact_oval()/Canon_40D.jpg", nil))
+		require.Equal(t, 200, w.Code)
+
+		var meta struct {
+			DetectedRegions []imagor.DetectorRegion `json:"detected_regions"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
+		require.Empty(t, meta.DetectedRegions, "redact_oval is disabled, so detection does not run")
+	})
+
+	t.Run("disabled annotator does not run", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+			"/unsafe/meta/filters:ocr()/Canon_40D.jpg", nil))
+		require.Equal(t, 200, w.Code)
+		require.Zero(t, annotator.calls.Load(), "disabled annotator must not be called")
+
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+		_, hasAnnotations := raw["annotations"]
+		require.False(t, hasAnnotations, "disabled annotator must omit annotations")
+
+		var meta Metadata
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meta))
+		require.Empty(t, meta.Filters, "disabled annotator must not appear in filter report")
 	})
 }
 

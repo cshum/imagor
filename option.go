@@ -334,3 +334,29 @@ func WithDetectors(ds ...Detector) Option {
 		}
 	}
 }
+
+// WithMetadataAnnotator wires a into every MetadataAnnotatorAdder processor in
+// the app. Passing nil is a no-op, allowing callers to unconditionally call
+// WithMetadataAnnotator and skip wiring when the feature is disabled.
+// WithProcessors must precede WithMetadataAnnotator in imagor.New.
+func WithMetadataAnnotator(a MetadataAnnotator) Option {
+	return WithMetadataAnnotators(a)
+}
+
+// WithMetadataAnnotators wires multiple annotators into every
+// MetadataAnnotatorAdder processor in the app. Nil entries are skipped.
+// WithProcessors must precede WithMetadataAnnotators in imagor.New.
+func WithMetadataAnnotators(as ...MetadataAnnotator) Option {
+	return func(app *Imagor) {
+		for _, a := range as {
+			if a == nil {
+				continue
+			}
+			for _, p := range app.Processors {
+				if s, ok := p.(MetadataAnnotatorAdder); ok {
+					s.AddMetadataAnnotator(a)
+				}
+			}
+		}
+	}
+}

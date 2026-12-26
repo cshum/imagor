@@ -37,6 +37,7 @@ type filterReports struct {
 	// without applying it.
 	recognised map[string]bool
 	handled    []FilterReport
+	indices    []int
 }
 
 func newFilterReports() *filterReports {
@@ -57,11 +58,31 @@ func (r *filterReports) accepted(name string) (recognised, processed bool) {
 // add notes a filter the dispatch loop reached. nested carries the report for a
 // path the filter loaded, when it loaded one.
 func (r *filterReports) add(name string, processed bool, nested *filterReports) {
+	r.addAt(len(r.handled), name, processed, nested)
+}
+
+// addAt notes a filter at URL index idx, keeping handled entries in ascending
+// URL order across dispatch and post-dispatch phases (such as /meta annotators).
+func (r *filterReports) addAt(idx int, name string, processed bool, nested *filterReports) {
 	e := FilterReport{Name: name, Processed: processed}
 	if nested != nil {
 		e.Filters = nested.report()
 	}
-	r.handled = append(r.handled, e)
+	if len(r.indices) == 0 || idx >= r.indices[len(r.indices)-1] {
+		r.indices = append(r.indices, idx)
+		r.handled = append(r.handled, e)
+		return
+	}
+	pos := len(r.indices)
+	for pos > 0 && r.indices[pos-1] > idx {
+		pos--
+	}
+	r.indices = append(r.indices, 0)
+	copy(r.indices[pos+1:], r.indices[pos:])
+	r.indices[pos] = idx
+	r.handled = append(r.handled, FilterReport{})
+	copy(r.handled[pos+1:], r.handled[pos:])
+	r.handled[pos] = e
 }
 
 func (r *filterReports) report() []FilterReport {
@@ -173,8 +194,13 @@ func (v *Processor) Process(
 		}
 	}
 
+	var annotators map[string]imagor.MetadataAnnotator
+	if p.Meta {
+		annotators = v.annotatorMap()
+	}
+
 	// Decode constraints also report into the map for the dispatch loop.
-	img, err := v.loadAndProcess(ctx, blob, p, load, reports)
+	img, err := v.loadAndProcess(ctx, blob, p, load, reports, annotators)
 	if err != nil {
 		// A failed source read surfaces as a decode error; the read decides the status.
 		if srcErr := srcReads.err(); srcErr != nil {
@@ -189,58 +215,7 @@ func (v *Processor) Process(
 
 	// Handle metadata response
 	if p.Meta {
-		stripExif := v.hasEnabledFilter(p, "strip_exif")
-		var metaRegions []imagor.DetectorRegion
-		// Only run detection when the URL semantically requests it — smart crop, draw_detections() or redact() filter.
-		needsDetection := p.Smart ||
-			v.hasEnabledFilter(p, "draw_detections") ||
-			v.hasEnabledFilter(p, "redact")
-		if len(v.Detectors) > 0 && needsDetection {
-			metaRegions = v.detectRegions(ctx, img, p.Image)
-		}
-		m := metadata(img, params.format, stripExif, metaRegions)
-		m.Filters = reports.report()
-		for _, f := range p.Filters {
-			if v.disableFilters[f.Name] {
-				continue
-			}
-			switch f.Name {
-			case "avgcolor":
-				if f.Args != "" {
-					return nil, imagor.NewError("avgcolor takes no arguments", 400)
-				}
-				color, err := avgColor(ctx, img)
-				if err != nil {
-					return nil, WrapErr(err)
-				}
-				m.AverageColor = color
-			case "blurhash":
-				args := imagorpath.SplitArgs(f.Args)
-				if len(args) != 2 {
-					return nil, imagor.NewError("blurhash requires exactly x and y components", 400)
-				}
-				xc, errX := strconv.Atoi(args[0])
-				yc, errY := strconv.Atoi(args[1])
-				if errX != nil || errY != nil || xc < 1 || xc > 9 || yc < 1 || yc > 9 {
-					return nil, imagor.NewError("blurhash x and y components must be between 1 and 9", 400)
-				}
-				hash, err := blurHash(ctx, img, xc, yc)
-				if err != nil {
-					return nil, WrapErr(err)
-				}
-				m.BlurHash = hash
-			case "thumbhash":
-				if f.Args != "" {
-					return nil, imagor.NewError("thumbhash takes no arguments", 400)
-				}
-				hash, err := thumbHash(ctx, img)
-				if err != nil {
-					return nil, WrapErr(err)
-				}
-				m.ThumbHash = hash
-			}
-		}
-		return imagor.NewBlobFromJsonMarshal(m), nil
+		return v.processMeta(ctx, img, p, params.format, reports, srcReads, annotators)
 	}
 
 	// Strip the embedded ICC color profile before export when requested directly
@@ -437,7 +412,7 @@ func (v *Processor) applyAutoFormatFallback(img *vips.Image, params *exportParam
 // loadAndProcess loads the image from blob and applies all transformations
 func (v *Processor) loadAndProcess(
 	ctx context.Context, blob *imagor.Blob, p imagorpath.Params, load imagor.LoadFunc,
-	reports *filterReports,
+	reports *filterReports, annotators map[string]imagor.MetadataAnnotator,
 ) (*vips.Image, error) {
 	if c, ok := parseColorImage(p.Image); ok {
 		w, h := p.Width, p.Height
@@ -468,7 +443,7 @@ func (v *Processor) loadAndProcess(
 				zap.Any("color", c))
 		}
 		// thumbnail=true: image is already at target size, skip resize/crop
-		if err := v.applyTransformations(ctx, img, p, load, true, false, false, nil, reports); err != nil {
+		if err := v.applyTransformations(ctx, img, p, load, true, false, false, nil, reports, annotators); err != nil {
 			img.Close()
 			return nil, WrapErr(err)
 		}
@@ -495,6 +470,9 @@ func (v *Processor) loadAndProcess(
 	// InterestingAttention which decodes + attention-crops in one libvips call,
 	// leaving only the already-cropped thumbnail for detection.
 	if p.Smart && len(v.Detectors) > 0 {
+		thumbnailNotSupported = true
+	}
+	if p.Meta && v.metaNeedsRandomAccess(p, annotators) {
 		thumbnailNotSupported = true
 	}
 	if p.FitIn && !p.FullFitIn {
@@ -580,6 +558,10 @@ func (v *Processor) loadAndProcess(
 			// Applied by the dispatch loop; this only marks the path
 			// thumbnail-incompatible, so recording it would hide a decline there.
 			thumbnailNotSupported = true
+		case "redact", "redact_oval":
+			if len(v.Detectors) > 0 {
+				thumbnailNotSupported = true
+			}
 		}
 	}
 
@@ -772,7 +754,7 @@ func (v *Processor) loadAndProcess(
 			})
 		}
 	}
-	if err := v.applyTransformations(ctx, img, p, load, thumbnail, stretch, upscale, focalRects, reports); err != nil {
+	if err := v.applyTransformations(ctx, img, p, load, thumbnail, stretch, upscale, focalRects, reports, annotators); err != nil {
 		return nil, WrapErr(err)
 	}
 
@@ -782,7 +764,7 @@ func (v *Processor) loadAndProcess(
 // applyTransformations applies all image transformations (crop, resize, flip, filters)
 func (v *Processor) applyTransformations(
 	ctx context.Context, img *vips.Image, p imagorpath.Params, load imagor.LoadFunc, thumbnail, stretch, upscale bool, focalRects []focal,
-	reports *filterReports,
+	reports *filterReports, annotators map[string]imagor.MetadataAnnotator,
 ) error {
 	var (
 		origWidth  = float64(img.Width())
@@ -968,11 +950,14 @@ func (v *Processor) applyTransformations(
 		}
 	}
 	ops := 0
-	for _, filter := range p.Filters {
+	for i, filter := range p.Filters {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if v.disableFilters[filter.Name] {
+			continue
+		}
+		if p.Meta && annotators[filter.Name] != nil {
 			continue
 		}
 		fn := v.Filters[filter.Name]
@@ -1021,7 +1006,7 @@ func (v *Processor) applyTransformations(
 		if recognised {
 			// Unhandled names are logged but not recorded: the report covers
 			// only what this processor did.
-			reports.add(filter.Name, processed, loaded.child)
+			reports.addAt(i, filter.Name, processed, loaded.child)
 		}
 		if v.Debug {
 			v.Logger.Debug(filterEventName(recognised, processed),
@@ -1030,79 +1015,6 @@ func (v *Processor) applyTransformations(
 		}
 	}
 	return nil
-}
-
-// MetaRegion is a detected region of interest in the output image, in absolute pixels.
-type MetaRegion struct {
-	Left   int     `json:"left"`
-	Top    int     `json:"top"`
-	Right  int     `json:"right"`
-	Bottom int     `json:"bottom"`
-	Score  float64 `json:"score,omitempty"`
-	Name   string  `json:"name,omitempty"`
-}
-
-// Metadata image attributes
-type Metadata struct {
-	Format          string            `json:"format"`
-	ContentType     string            `json:"content_type"`
-	Width           int               `json:"width"`
-	Height          int               `json:"height"`
-	Orientation     int               `json:"orientation"`
-	Pages           int               `json:"pages"`
-	Bands           int               `json:"bands"`
-	Exif            map[string]string `json:"exif"`
-	DetectedRegions []MetaRegion      `json:"detected_regions,omitempty"`
-	BlurHash        string            `json:"blurhash,omitempty"`
-	ThumbHash       string            `json:"thumbhash,omitempty"`
-	AverageColor    *AvgColor         `json:"average_color,omitempty"`
-	// Filters reports what this processor did with each filter in the URL. It is
-	// always present, empty when there was nothing to report: a client needs to
-	// tell a release that reports outcomes from one that predates the field.
-	Filters []FilterReport `json:"filters"`
-}
-
-type AvgColor struct {
-	R uint8 `json:"r"`
-	G uint8 `json:"g"`
-	B uint8 `json:"b"`
-}
-
-func metadata(img *vips.Image, format vips.ImageType, stripExif bool, regions []imagor.DetectorRegion) *Metadata {
-	pages := 1
-	if IsAnimationSupported(format) {
-		pages = img.Height() / img.PageHeight()
-	}
-	if format == vips.ImageTypePdf {
-		pages = img.Pages()
-	}
-	exif := map[string]string{}
-	if !stripExif {
-		exif = extractExif(img.Exif())
-	}
-	var metaRegions []MetaRegion
-	for _, r := range regions {
-		metaRegions = append(metaRegions, MetaRegion{
-			Left:   int(math.Round(r.Left * float64(img.Width()))),
-			Top:    int(math.Round(r.Top * float64(img.PageHeight()))),
-			Right:  int(math.Round(r.Right * float64(img.Width()))),
-			Bottom: int(math.Round(r.Bottom * float64(img.PageHeight()))),
-			Score:  r.Score,
-			Name:   r.Name,
-		})
-	}
-	mimeType, _ := format.MimeType()
-	return &Metadata{
-		Format:          string(format),
-		ContentType:     mimeType,
-		Width:           img.Width(),
-		Height:          img.PageHeight(),
-		Pages:           pages,
-		Bands:           img.Bands(),
-		Orientation:     img.Orientation(),
-		Exif:            exif,
-		DetectedRegions: metaRegions,
-	}
 }
 
 func supportedSaveFormat(format vips.ImageType) vips.ImageType {
@@ -1327,7 +1239,7 @@ func (v *Processor) detectRegions(ctx context.Context, img *vips.Image, imagePat
 	}); err != nil {
 		return nil
 	}
-	normalizeSrgb(probe)
+	_ = normalizeSrgb(probe)
 
 	buf, err := probe.WriteToMemory()
 	if err != nil {
@@ -1336,6 +1248,9 @@ func (v *Processor) detectRegions(ctx context.Context, img *vips.Image, imagePat
 	blob := imagor.NewBlobFromMemory(buf, probe.Width(), probe.PageHeight(), probe.Bands())
 	var regions []imagor.DetectorRegion
 	for _, d := range v.Detectors {
+		if d == nil {
+			continue
+		}
 		r, _ := d.Detect(ctx, imagePath, blob)
 		regions = append(regions, r...)
 	}

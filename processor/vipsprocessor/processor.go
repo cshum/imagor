@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cshum/imagor"
@@ -36,6 +37,7 @@ type Processor struct {
 	Filters              FilterMap
 	FallbackFunc         FallbackFunc
 	Detectors            []imagor.Detector
+	Annotators           []imagor.MetadataAnnotator
 	DetectorProbeSize    int
 	DisableBlur          bool
 	DisableFilters       []string
@@ -66,6 +68,9 @@ type Processor struct {
 	CacheFormat    imagor.BlobType // BlobTypeMemory (default, raw pixels), BlobTypeWEBP, BlobTypePNG
 
 	disableFilters   map[string]bool
+	annotators       atomic.Pointer[map[string]imagor.MetadataAnnotator]
+	startedPlugins   []interface{ Shutdown(context.Context) error }
+	startCount       int
 	cache            *imageCache
 	cacheSF          singleflight.Group
 	hasDcrawload     bool
@@ -151,6 +156,14 @@ func (v *Processor) vipsConfig() *vips.Config {
 func (v *Processor) Startup(ctx context.Context) error {
 	processorLock.Lock()
 	defer processorLock.Unlock()
+	if v.startCount > 0 {
+		v.startCount++
+		return nil
+	}
+	annotMap, err := v.validateAnnotators()
+	if err != nil {
+		return err
+	}
 	processorCount++
 	if processorCount <= 1 {
 		if v.Debug {
@@ -188,18 +201,58 @@ func (v *Processor) Startup(ctx context.Context) error {
 			v.Logger.Debug("source fallback", zap.String("fallback", "bmp"))
 		}
 	}
+	var (
+		createdCache bool
+		started      []interface{ Shutdown(context.Context) error }
+	)
+	rollback := func() {
+		rollbackCtx := context.WithoutCancel(ctx)
+		for i := len(started) - 1; i >= 0; i-- {
+			_ = started[i].Shutdown(rollbackCtx)
+		}
+		if createdCache && v.cache != nil {
+			v.cache.Close()
+			v.cache = nil
+		}
+		processorCount--
+		if processorCount == 0 {
+			vips.Shutdown()
+		}
+	}
 	if v.CacheSize > 0 && v.cache == nil {
 		cache, err := newImageCache(v.CacheSize)
 		if err != nil {
+			rollback()
 			return err
 		}
 		v.cache = cache
+		createdCache = true
 	}
 	for _, d := range v.Detectors {
+		if d == nil {
+			continue
+		}
 		if err := d.Startup(ctx); err != nil {
+			rollback()
 			return fmt.Errorf("detector startup: %w", err)
 		}
+		started = append(started, d)
 	}
+	for _, a := range v.Annotators {
+		if a == nil {
+			continue
+		}
+		if err := a.Startup(ctx); err != nil {
+			rollback()
+			return fmt.Errorf("metadata annotator startup: %w", err)
+		}
+		started = append(started, a)
+	}
+	if len(annotMap) > 0 {
+		v.annotators.Store(&annotMap)
+	}
+	v.startedPlugins = started
+	v.startCount = 1
 	return nil
 }
 
@@ -212,19 +265,28 @@ func (v *Processor) AddDetector(d imagor.Detector) {
 func (v *Processor) Shutdown(ctx context.Context) error {
 	processorLock.Lock()
 	defer processorLock.Unlock()
-	if processorCount <= 0 {
+	if v.startCount <= 0 {
 		return nil
 	}
-	processorCount--
-	if processorCount == 0 {
-		vips.Shutdown()
+	v.startCount--
+	if v.startCount > 0 {
+		return nil
+	}
+	v.annotators.Store(nil)
+	started := v.startedPlugins
+	v.startedPlugins = nil
+	for i := len(started) - 1; i >= 0; i-- {
+		_ = started[i].Shutdown(ctx)
 	}
 	if v.cache != nil {
 		v.cache.Close()
 		v.cache = nil
 	}
-	for _, d := range v.Detectors {
-		_ = d.Shutdown(ctx)
+	if processorCount > 0 {
+		processorCount--
+		if processorCount == 0 {
+			vips.Shutdown()
+		}
 	}
 	return nil
 }
