@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/cshum/imagor"
+	"github.com/cshum/imagor/imagorpath"
 	"github.com/cshum/vipsgen/v2/vips818"
 )
 
@@ -90,9 +91,39 @@ func (v *Processor) annotatorMap() map[string]imagor.MetadataAnnotator {
 	return nil
 }
 
+// annotatorMaxSide returns the largest side requested by the annotators that will
+// run for p, or 0 (full size) if any of them does not implement
+// imagor.MetadataAnnotatorMaxSide or states no limit.
+func (v *Processor) annotatorMaxSide(
+	p imagorpath.Params, annotators map[string]imagor.MetadataAnnotator,
+) int {
+	maxSide, ops := 0, 0
+	for _, f := range p.Filters {
+		a := annotators[f.Name]
+		if a == nil || v.disableFilters[f.Name] {
+			continue
+		}
+		if v.MaxFilterOps > 0 && ops >= v.MaxFilterOps {
+			break
+		}
+		ops++
+		s, ok := a.(imagor.MetadataAnnotatorMaxSide)
+		if !ok {
+			return 0
+		}
+		side := s.MaxSide()
+		if side <= 0 {
+			return 0
+		}
+		maxSide = max(maxSide, side)
+	}
+	return maxSide
+}
+
 // prepareAnnotatorBlob exports img as an 8-bit sRGB or sRGBA BlobTypeMemory blob
 // for MetadataAnnotator plugins (frame 0 only for multi-page or animated images).
-func prepareAnnotatorBlob(img *vips.Image) (*imagor.Blob, error) {
+// If maxSide is positive, img is downscaled lazily to fit it before export.
+func prepareAnnotatorBlob(img *vips.Image, maxSide int) (*imagor.Blob, error) {
 	tmp, err := img.Copy(nil)
 	if err != nil {
 		return nil, err
@@ -124,9 +155,21 @@ func prepareAnnotatorBlob(img *vips.Image) (*imagor.Blob, error) {
 	if tmp.Bands() < 3 {
 		return nil, fmt.Errorf("metadata annotator: unexpected band count %d after sRGB conversion", tmp.Bands())
 	}
+	width, height := tmp.Width(), tmp.Height()
+	if maxSide > 0 && max(width, height) > maxSide {
+		if err := tmp.ThumbnailImage(maxSide, &vips.ThumbnailImageOptions{
+			Height:   maxSide,
+			Size:     vips.SizeDown,
+			NoRotate: true,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	buf, err := tmp.WriteToMemory()
 	if err != nil {
 		return nil, err
 	}
-	return imagor.NewBlobFromMemory(buf, tmp.Width(), tmp.Height(), tmp.Bands()), nil
+	blob := imagor.NewBlobFromMemory(buf, tmp.Width(), tmp.Height(), tmp.Bands())
+	blob.SetOriginalSize(width, height)
+	return blob, nil
 }

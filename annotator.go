@@ -22,7 +22,14 @@ import "context"
 // crop, and image filters, using frame 0 for animated images). Call
 // blob.Memory() to read the pixel buffer, width, height, and band count. The
 // buffer is shared across annotators within a single /meta request and must be
-// treated as read-only.
+// treated as read-only. When every annotator in the request implements
+// MetadataAnnotatorMaxSide the buffer may be downscaled; blob.OriginalSize()
+// returns the processed image dimensions for mapping coordinates back.
+//
+// The buffer is bare pixels. When loading it with vips.NewImageFromMemory, set
+// the interpretation (for example, img.Copy with CopyOptions{Interpretation:
+// vips.InterpretationSrgb}); otherwise libvips does not treat the fourth band
+// of an RGBA buffer as alpha.
 //
 // args is the raw filter argument string from the URL, or empty when none is
 // given. Returning a non-nil value writes it to Metadata.Annotations[Name()].
@@ -36,6 +43,21 @@ type MetadataAnnotator interface {
 	Name() string
 	Annotate(ctx context.Context, imagePath string, blob *Blob, args string) (any, error)
 	Shutdown(ctx context.Context) error
+}
+
+// MetadataAnnotatorMaxSide is optionally implemented by a MetadataAnnotator that
+// does not need full resolution pixels, so large images can be downscaled before
+// they are exported to memory.
+//
+// MaxSide returns the longest side in pixels the annotator needs. Zero or
+// negative means full size. It must be safe for concurrent use.
+//
+// The value is a hint, not a guarantee. Pixels are exported once per /meta
+// request at the largest size its annotators ask for, or at full size if any of
+// them does not state one, so an annotator may receive a larger image than it
+// asked for. Images are never upscaled.
+type MetadataAnnotatorMaxSide interface {
+	MaxSide() int
 }
 
 // MetadataAnnotatorAdder is implemented by processors that accept one or more

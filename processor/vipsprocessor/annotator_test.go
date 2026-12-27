@@ -916,7 +916,7 @@ func TestPrepareAnnotatorBlobFormats(t *testing.T) {
 		require.NoError(t, err)
 		defer srgb.Close()
 
-		blob, err := prepareAnnotatorBlob(srgb)
+		blob, err := prepareAnnotatorBlob(srgb, 0)
 		require.NoError(t, err)
 		buf, w, h, bands, ok := blob.Memory()
 		require.True(t, ok)
@@ -937,7 +937,7 @@ func TestPrepareAnnotatorBlobFormats(t *testing.T) {
 		require.NoError(t, err)
 		defer srgb.Close()
 
-		blob, err := prepareAnnotatorBlob(srgb)
+		blob, err := prepareAnnotatorBlob(srgb, 0)
 		require.NoError(t, err)
 		buf, _, _, bands, ok := blob.Memory()
 		require.True(t, ok)
@@ -953,7 +953,7 @@ func TestPrepareAnnotatorBlobFormats(t *testing.T) {
 		require.NoError(t, err)
 		defer srgb.Close()
 
-		blob, err := prepareAnnotatorBlob(srgb)
+		blob, err := prepareAnnotatorBlob(srgb, 0)
 		require.NoError(t, err)
 		buf, w, h, bands, ok := blob.Memory()
 		require.True(t, ok)
@@ -971,8 +971,97 @@ func TestPrepareAnnotatorBlobFormats(t *testing.T) {
 		require.NoError(t, err)
 		defer srgb.Close()
 
-		_, err = prepareAnnotatorBlob(srgb)
+		_, err = prepareAnnotatorBlob(srgb, 0)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unexpected band count 2")
+	})
+}
+
+type sizedAnnotator struct {
+	stubAnnotator
+	maxSide int
+}
+
+func (s *sizedAnnotator) MaxSide() int { return s.maxSide }
+
+func TestAnnotatorMaxSide(t *testing.T) {
+	type seen struct {
+		blob         *imagor.Blob
+		w, h         int
+		origW, origH int
+	}
+	// demo1.jpg is requested at 200x100 so that every case has the same processed size.
+	const image = "/200x100/filters:%s/demo1.jpg"
+	tests := []struct {
+		name    string
+		filters string
+		opts    []Option
+		want    map[string][2]int // blob size by annotator, only those that ran
+	}{
+		{"single hint", "s50()", nil, map[string][2]int{"s50": {50, 25}}},
+		{"largest hint wins", "s50():s120()", nil, map[string][2]int{"s50": {120, 60}, "s120": {120, 60}}},
+		{"largest hint wins in any order", "s120():s50()", nil, map[string][2]int{"s50": {120, 60}, "s120": {120, 60}}},
+		{"no hint means full size", "s50():plain()", nil, map[string][2]int{"s50": {200, 100}, "plain": {200, 100}}},
+		{"zero hint means full size", "s0():s50()", nil, map[string][2]int{"s50": {200, 100}, "s0": {200, 100}}},
+		{"never upscales", "s999()", nil, map[string][2]int{"s999": {200, 100}}},
+		{"annotators not in the URL are ignored", "s50():quality(80)", nil, map[string][2]int{"s50": {50, 25}}},
+		{"disabled annotators are ignored", "s50():plain()", []Option{WithDisableFilters("plain")}, map[string][2]int{"s50": {50, 25}}},
+		{"annotators over max filter ops are ignored", "s50():plain()", []Option{WithMaxFilterOps(1)}, map[string][2]int{"s50": {50, 25}}},
+		{"with other pixel readers", "avgcolor():s50():blurhash(4,3)", nil, map[string][2]int{"s50": {50, 25}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := map[string]seen{}
+			record := func(name string) func(context.Context, string, *imagor.Blob, string) (any, error) {
+				return func(_ context.Context, _ string, blob *imagor.Blob, _ string) (any, error) {
+					buf, w, h, bands, ok := blob.Memory()
+					assert.True(t, ok)
+					assert.Len(t, buf, w*h*bands)
+					origW, origH, ok := blob.OriginalSize()
+					assert.True(t, ok)
+					got[name] = seen{blob, w, h, origW, origH}
+					return name, nil
+				}
+			}
+			opts := []Option{WithMetadataAnnotator(&stubAnnotator{name: "plain", fn: record("plain")})}
+			for _, side := range []int{0, 50, 120, 999} {
+				name := fmt.Sprintf("s%d", side)
+				opts = append(opts, WithMetadataAnnotator(&sizedAnnotator{
+					stubAnnotator: stubAnnotator{name: name, fn: record(name)}, maxSide: side,
+				}))
+			}
+			app := newAnnotatorTestApp(t, append(opts, tt.opts...))
+			meta, _ := getMeta(t, app, "/unsafe/meta"+fmt.Sprintf(image, tt.filters))
+			assert.Equal(t, 200, meta.Width, "metadata keeps the processed size")
+			assert.Equal(t, 100, meta.Height)
+
+			require.Len(t, got, len(tt.want))
+			var shared *imagor.Blob
+			for name, size := range tt.want {
+				g := got[name]
+				assert.Equal(t, size, [2]int{g.w, g.h}, name)
+				assert.Equal(t, [2]int{200, 100}, [2]int{g.origW, g.origH}, name)
+				if shared != nil {
+					assert.Same(t, shared, g.blob, "pixels are exported once")
+				}
+				shared = g.blob
+			}
+		})
+	}
+
+	t.Run("animated image downscales frame 0 and keeps alpha", func(t *testing.T) {
+		var w, h, bands, origW, origH int
+		a := &sizedAnnotator{maxSide: 40, stubAnnotator: stubAnnotator{name: "ocr",
+			fn: func(_ context.Context, _ string, blob *imagor.Blob, _ string) (any, error) {
+				_, w, h, bands, _ = blob.Memory()
+				origW, origH, _ = blob.OriginalSize()
+				return nil, nil
+			}}}
+		app := newAnnotatorTestApp(t, []Option{WithMetadataAnnotator(a)})
+		meta, _ := getMeta(t, app, "/unsafe/meta/filters:ocr()/dancing-banana.gif")
+		require.Greater(t, meta.Pages, 1)
+		assert.Equal(t, 40, max(w, h))
+		assert.Equal(t, 4, bands)
+		assert.Equal(t, [2]int{meta.Width, meta.Height}, [2]int{origW, origH})
 	})
 }

@@ -288,6 +288,10 @@ type memory struct {
 	width  int
 	height int
 	bands  int
+
+	// dimensions before downscaling, zero if not downscaled
+	originalWidth  int
+	originalHeight int
 }
 
 func newEmptyReader() (io.ReadCloser, int64, error) {
@@ -633,6 +637,29 @@ func (b *Blob) Memory() (data []byte, width, height, bands int, ok bool) {
 		ok = true
 	}
 	return
+}
+
+// SetOriginalSize sets the image dimensions a memory Blob was downscaled from.
+// It has no effect on other Blob types.
+func (b *Blob) SetOriginalSize(width, height int) {
+	if m := b.memory; m != nil {
+		m.originalWidth = width
+		m.originalHeight = height
+	}
+}
+
+// OriginalSize returns the image dimensions a memory Blob was downscaled from,
+// or its own dimensions if it was not downscaled. ok is false if the Blob is not
+// a memory Blob.
+func (b *Blob) OriginalSize() (width, height int, ok bool) {
+	m := b.memory
+	if m == nil {
+		return 0, 0, false
+	}
+	if m.originalWidth > 0 && m.originalHeight > 0 {
+		return m.originalWidth, m.originalHeight, true
+	}
+	return m.width, m.height, true
 }
 
 // SetContentType set Blob content type. which overrides default sniffing if this is set
