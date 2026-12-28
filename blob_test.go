@@ -421,6 +421,25 @@ func TestBlobFanoutNewReadSeeker_DefersSeekableCloneUntilSeek(t *testing.T) {
 	assert.Equal(t, payload, all)
 }
 
+func TestBlobOriginalSize(t *testing.T) {
+	b := NewBlobFromMemory([]byte{1, 2, 3, 4, 5, 6}, 2, 1, 3)
+	w, h, ok := b.OriginalSize()
+	assert.True(t, ok)
+	assert.Equal(t, [2]int{2, 1}, [2]int{w, h})
+
+	b.SetOriginalSize(200, 100)
+	w, h, ok = b.OriginalSize()
+	assert.True(t, ok)
+	assert.Equal(t, [2]int{200, 100}, [2]int{w, h})
+	_, w, h, _, _ = b.Memory()
+	assert.Equal(t, [2]int{2, 1}, [2]int{w, h})
+
+	b = NewBlobFromBytes([]byte("abc"))
+	b.SetOriginalSize(200, 100)
+	_, _, ok = b.OriginalSize()
+	assert.False(t, ok)
+}
+
 func TestNewBlobFromMemory(t *testing.T) {
 	b := NewEmptyBlob()
 	data, width, height, bands, ok := b.Memory()

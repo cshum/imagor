@@ -210,7 +210,7 @@ func (v *Processor) processMeta(
 			}
 			if annotBlob == nil {
 				var err error
-				annotBlob, err = prepareAnnotatorBlob(img)
+				annotBlob, err = prepareAnnotatorBlob(img, v.annotatorMaxSide(p, annotators))
 				if srcErr := srcReads.err(); srcErr != nil {
 					return nil, srcErr
 				}

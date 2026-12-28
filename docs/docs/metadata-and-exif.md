@@ -163,3 +163,5 @@ http://localhost:8000/unsafe/meta/filters:ocr()/raw.githubusercontent.com/cshum/
 ```
 
 Annotator filters respect `-vips-disable-filters` and `-vips-max-filter-ops`.
+
+Annotators receive full size pixels by default. A plugin that works on a smaller input can also implement `MetadataAnnotatorMaxSide` to have large images downscaled first, which lowers memory usage. When several annotators run in one request, pixels are exported once at the largest size requested, or at full size if any annotator does not state one. `blob.OriginalSize()` returns the dimensions to scale coordinates back to.
