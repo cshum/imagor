@@ -2379,6 +2379,68 @@ func TestProcessTruncatedUpstreamError(t *testing.T) {
 	}
 }
 
+// TestProcessExifOrientation expects the same result for a photo with an EXIF
+// orientation and for the same photo stored upright, whichever way it is loaded.
+func TestProcessExifOrientation(t *testing.T) {
+	v := NewProcessor()
+	require.NoError(t, v.Startup(context.Background()))
+	photo, err := vips.NewImageFromBuffer(readTestData(t, "jpg-24bit-icc-adobe-rgb.jpg"), nil)
+	require.NoError(t, err)
+	defer photo.Close()
+	require.NoError(t, photo.ThumbnailImage(600, nil))
+	stored, err := photo.JpegsaveBuffer(nil)
+	require.NoError(t, err)
+
+	paths := []string{
+		"100x50:350x200",
+		"100x50:350x200/filters:max_bytes(9999999)",
+		"0.1x0.1:0.5x0.4/fit-in/200x200/filters:max_bytes(9999999)",
+		"100x50:350x200/200x100/filters:rotate(90)",
+		"100x50:350x200/200x-100",
+		"100x50:350x200/full-fit-in/100x100",
+		"200x50/filters:focal(150,350)",
+		"100x50:350x350/200x50/filters:focal(150,300)",
+		"trim/100x50:350x200",
+		"fit-in/900x-900",
+		"fit-in/-900x900/filters:max_bytes(9999999)",
+		"fit-in/900x900/filters:rotate(90)",
+		"fit-in/900x900/filters:max_bytes(9999999):strip_metadata()",
+		"fit-in/900x900/filters:max_bytes(9999999):padding(red,10,20,30,40)",
+	}
+	process := func(t *testing.T, path string, buf []byte) *vips.Image {
+		out, err := v.Process(context.Background(),
+			imagor.NewBlobFromBytes(buf), imagorpath.Parse(path+"/photo.jpg"), nil)
+		require.NoError(t, err)
+		res, err := out.ReadAll()
+		require.NoError(t, err)
+		img, err := vips.NewImageFromBuffer(res, nil)
+		require.NoError(t, err)
+		return img
+	}
+	for orientation := 2; orientation <= 8; orientation++ {
+		rotated := withOrientation(t, stored, orientation)
+		img, err := vips.NewImageFromBuffer(rotated, nil)
+		require.NoError(t, err)
+		require.NoError(t, img.Autorot(nil))
+		upright, err := img.JpegsaveBuffer(&vips.JpegsaveBufferOptions{Q: 95})
+		require.NoError(t, err)
+		img.Close()
+
+		for _, path := range paths {
+			t.Run(fmt.Sprintf("%d %s", orientation, path), func(t *testing.T) {
+				want := process(t, path, upright)
+				defer want.Close()
+				got := process(t, path, rotated)
+				defer got.Close()
+				assert.LessOrEqual(t, got.Orientation(), 1)
+				require.Equal(t, want.Width(), got.Width())
+				require.Equal(t, want.Height(), got.Height())
+				assert.Less(t, meanAbsDiff(t, got, want), 8.0)
+			})
+		}
+	}
+}
+
 func readTestData(t *testing.T, name string) []byte {
 	t.Helper()
 	buf, err := os.ReadFile(filepath.Join(testDataDir, name))

@@ -138,6 +138,25 @@ func TestRotateGainmapWithoutGainmap(t *testing.T) {
 	assert.False(t, img.HasField("gainmap-data"))
 }
 
+func TestAutorotateGainmap(t *testing.T) {
+	if !vips.HasOperation("uhdrload") {
+		t.Skip("libvips is built without libultrahdr")
+	}
+	img, err := vips.NewImageFromFile(filepath.Join(testDataDir, "iphone-ultrahdr.jpg"), nil)
+	require.NoError(t, err)
+	defer img.Close()
+	require.Equal(t, 6, img.Orientation())
+	width, height := img.Width(), img.PageHeight()
+	gainmapWidth, gainmapHeight := gainmapSize(t, img)
+	require.NotEqual(t, gainmapWidth, gainmapHeight)
+
+	require.NoError(t, autorotate(img))
+	assert.LessOrEqual(t, img.Orientation(), 1)
+	assert.Equal(t, []int{height, width}, []int{img.Width(), img.PageHeight()})
+	w, h := gainmapSize(t, img)
+	assert.Equal(t, []int{gainmapHeight, gainmapWidth}, []int{w, h})
+}
+
 func TestAngleDegrees(t *testing.T) {
 	tests := []struct {
 		angle vips.Angle

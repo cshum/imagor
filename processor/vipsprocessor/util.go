@@ -116,3 +116,15 @@ func getAngle(angle int) vips.Angle {
 		return vips.AngleD0
 	}
 }
+
+// autorotate turns an image upright by its EXIF orientation, as thumbnail does.
+func autorotate(img *vips.Image) error {
+	// libvips would rotate the frames of an animation as one tall image
+	if img.Orientation() <= 1 || isAnimated(img) {
+		return nil
+	}
+	if err := autorotateGainmap(img); err != nil {
+		return err
+	}
+	return img.Autorot(nil)
+}

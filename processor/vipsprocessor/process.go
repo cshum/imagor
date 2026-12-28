@@ -689,6 +689,11 @@ func (v *Processor) loadAndProcess(
 		if err = img.RemoveOrientation(); err != nil {
 			return nil, err
 		}
+	} else if p.Trim || imagorpath.HasCrop(p) {
+		// the crop is in coordinates of the upright image
+		if err = autorotate(img); err != nil {
+			return nil, err
+		}
 	}
 
 	var (
@@ -700,6 +705,10 @@ func (v *Processor) loadAndProcess(
 			zap.Int("width", img.Width()),
 			zap.Int("height", img.Height()),
 			zap.Int("page_height", img.PageHeight()))
+	}
+	if img.Orientation() > 4 {
+		// focal points are in coordinates of the upright image too
+		origWidth, origHeight = origHeight, origWidth
 	}
 
 	var focalRects []focal
@@ -915,8 +924,8 @@ func (v *Processor) applyTransformations(
 				if err := v.FocalThumbnail(
 					img, w, h,
 					imgAspect,
-					(focalX-cropLeft)/float64(img.Width()),
-					(focalY-cropTop)/float64(img.PageHeight()),
+					(focalX-cropLeft)/float64(imgW),
+					(focalY-cropTop)/float64(imgH),
 				); err != nil {
 					return err
 				}
@@ -932,6 +941,10 @@ func (v *Processor) applyTransformations(
 				return err
 			}
 		}
+	}
+	// flips and filters expect the upright image, and only a resize rotates it
+	if err := autorotate(img); err != nil {
+		return err
 	}
 	if p.HFlip {
 		if err := flipGainmap(img, vips.DirectionHorizontal); err != nil {
