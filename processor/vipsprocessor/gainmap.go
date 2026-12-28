@@ -35,6 +35,24 @@ func rotateGainmap(img *vips.Image, angle float64) error {
 	return nil
 }
 
+// autorotateGainmap turns the gain map upright with the image. Call it before the
+// image is rotated, as that removes the EXIF orientation.
+func autorotateGainmap(img *vips.Image) error {
+	gainmap, err := gainmapOf(img)
+	if err != nil || gainmap == nil {
+		return err
+	}
+	defer gainmap.Close()
+	if err = gainmap.SetOrientation(img.Orientation()); err != nil {
+		return err
+	}
+	if err = gainmap.Autorot(nil); err != nil {
+		return err
+	}
+	img.SetGainmap(gainmap)
+	return nil
+}
+
 // flipGainmap flips the gain map with the image.
 func flipGainmap(img *vips.Image, direction vips.Direction) error {
 	gainmap, err := gainmapOf(img)
