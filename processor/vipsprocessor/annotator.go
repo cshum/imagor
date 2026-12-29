@@ -170,6 +170,8 @@ func prepareAnnotatorBlob(img *vips.Image, maxSide int) (*imagor.Blob, error) {
 		return nil, err
 	}
 	blob := imagor.NewBlobFromMemory(buf, tmp.Width(), tmp.Height(), tmp.Bands())
-	blob.SetOriginalSize(width, height)
+	if tmp.Width() != width || tmp.Height() != height {
+		blob.SetOriginalSize(width, height)
+	}
 	return blob, nil
 }
