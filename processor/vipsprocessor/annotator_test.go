@@ -906,75 +906,199 @@ func TestAnnotatorStartupValidationAndLifecycle(t *testing.T) {
 }
 
 func TestPrepareAnnotatorBlobFormats(t *testing.T) {
-	t.Run("16-bit ushort sRGB shifts cleanly to 8-bit uchar", func(t *testing.T) {
-		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 3})
+	scales := []struct {
+		name    string
+		maxSide int
+		wantW   int
+		wantH   int
+	}{
+		{"full size", 0, 8, 4},
+		{"downscaled", 4, 4, 2},
+	}
+
+	newSynthetic := func(
+		t *testing.T, bands int, pixel []float64, format vips.BandFormat, interp vips.Interpretation,
+	) *vips.Image {
+		t.Helper()
+		img, err := vips.NewBlack(8, 4, &vips.BlackOptions{Bands: bands})
 		require.NoError(t, err)
 		defer img.Close()
-		require.NoError(t, img.Linear([]float64{1, 1, 1}, []float64{65535, 32768, 0}, nil))
-		require.NoError(t, img.Cast(vips.BandFormatUshort, nil))
-		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
+		if len(pixel) > 0 {
+			mul := make([]float64, len(pixel))
+			for i := range mul {
+				mul[i] = 1
+			}
+			require.NoError(t, img.Linear(mul, pixel, nil))
+			require.NoError(t, img.Cast(format, nil))
+		}
+		out, err := img.Copy(&vips.CopyOptions{Interpretation: interp})
 		require.NoError(t, err)
-		defer srgb.Close()
+		return out
+	}
 
-		blob, err := prepareAnnotatorBlob(srgb, 0)
-		require.NoError(t, err)
-		buf, w, h, bands, ok := blob.Memory()
-		require.True(t, ok)
-		assert.Equal(t, 4, w)
-		assert.Equal(t, 4, h)
-		assert.Equal(t, 3, bands)
-		require.Len(t, buf, 4*4*3)
-		assert.Equal(t, []byte{255, 128, 0}, buf[:3])
-	})
+	cases := []struct {
+		name       string
+		build      func(*testing.T) *vips.Image
+		wantBands  int
+		checkPixel func(*testing.T, []byte)
+	}{
+		{
+			name: "16-bit ushort sRGB",
+			build: func(t *testing.T) *vips.Image {
+				return newSynthetic(t, 3, []float64{65535, 32768, 0}, vips.BandFormatUshort, vips.InterpretationSrgb)
+			},
+			wantBands: 3,
+			checkPixel: func(t *testing.T, buf []byte) {
+				assert.Equal(t, []byte{255, 128, 0}, buf[:3])
+			},
+		},
+		{
+			name: "16-bit ushort RGB16",
+			build: func(t *testing.T) *vips.Image {
+				return newSynthetic(t, 3, []float64{65535, 32768, 0}, vips.BandFormatUshort, vips.InterpretationRgb16)
+			},
+			wantBands: 3,
+			checkPixel: func(t *testing.T, buf []byte) {
+				assert.Equal(t, []byte{255, 128, 0}, buf[:3])
+			},
+		},
+		{
+			name: "float sRGB",
+			build: func(t *testing.T) *vips.Image {
+				return newSynthetic(t, 3, []float64{10, 20, 30}, vips.BandFormatFloat, vips.InterpretationSrgb)
+			},
+			wantBands: 3,
+			checkPixel: func(t *testing.T, buf []byte) {
+				assert.Equal(t, []byte{10, 20, 30}, buf[:3])
+			},
+		},
+		{
+			name: "extra channels above 4 truncated to 4 bands",
+			build: func(t *testing.T) *vips.Image {
+				return newSynthetic(t, 5, nil, vips.BandFormatUchar, vips.InterpretationSrgb)
+			},
+			wantBands: 4,
+		},
+		{
+			name: "CMYK converts to 3-band sRGB",
+			build: func(t *testing.T) *vips.Image {
+				// Pure magenta in CMYK (C=0, M=255, Y=0, K=0) yields high R and B with low G in sRGB.
+				return newSynthetic(t, 4, []float64{0, 255, 0, 0}, vips.BandFormatUchar, vips.InterpretationCmyk)
+			},
+			wantBands: 3,
+			checkPixel: func(t *testing.T, buf []byte) {
+				assert.Greater(t, int(buf[0]), 180, "red channel")
+				assert.Less(t, int(buf[1]), 60, "green channel")
+				assert.Greater(t, int(buf[2]), 100, "blue channel")
+			},
+		},
+	}
 
-	t.Run("float sRGB casts to 8-bit uchar", func(t *testing.T) {
-		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 3})
-		require.NoError(t, err)
-		defer img.Close()
-		require.NoError(t, img.Linear([]float64{1, 1, 1}, []float64{10, 20, 30}, nil))
-		require.NoError(t, img.Cast(vips.BandFormatFloat, nil))
-		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
-		require.NoError(t, err)
-		defer srgb.Close()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sc := range scales {
+				t.Run(sc.name, func(t *testing.T) {
+					img := tc.build(t)
+					defer img.Close()
 
-		blob, err := prepareAnnotatorBlob(srgb, 0)
-		require.NoError(t, err)
-		buf, _, _, bands, ok := blob.Memory()
-		require.True(t, ok)
-		assert.Equal(t, 3, bands)
-		assert.Equal(t, []byte{10, 20, 30}, buf[:3])
-	})
-
-	t.Run("extra channels above 4 are truncated to 4 bands", func(t *testing.T) {
-		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 5})
-		require.NoError(t, err)
-		defer img.Close()
-		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
-		require.NoError(t, err)
-		defer srgb.Close()
-
-		blob, err := prepareAnnotatorBlob(srgb, 0)
-		require.NoError(t, err)
-		buf, w, h, bands, ok := blob.Memory()
-		require.True(t, ok)
-		assert.Equal(t, 4, w)
-		assert.Equal(t, 4, h)
-		assert.Equal(t, 4, bands)
-		assert.Len(t, buf, 4*4*4)
-	})
+					blob, err := prepareAnnotatorBlob(img, sc.maxSide)
+					require.NoError(t, err)
+					buf, w, h, bands, ok := blob.Memory()
+					require.True(t, ok)
+					assert.Equal(t, sc.wantW, w)
+					assert.Equal(t, sc.wantH, h)
+					assert.Equal(t, tc.wantBands, bands)
+					require.Len(t, buf, sc.wantW*sc.wantH*tc.wantBands)
+					if tc.checkPixel != nil {
+						tc.checkPixel(t, buf)
+					}
+					origW, origH, ok := blob.OriginalSize()
+					require.True(t, ok)
+					assert.Equal(t, [2]int{8, 4}, [2]int{origW, origH})
+				})
+			}
+		})
+	}
 
 	t.Run("fewer than 3 bands returns error", func(t *testing.T) {
-		img, err := vips.NewBlack(4, 4, &vips.BlackOptions{Bands: 2})
+		for _, sc := range scales {
+			t.Run(sc.name, func(t *testing.T) {
+				img := newSynthetic(t, 2, nil, vips.BandFormatUchar, vips.InterpretationSrgb)
+				defer img.Close()
+
+				_, err := prepareAnnotatorBlob(img, sc.maxSide)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "unexpected band count 2")
+			})
+		}
+	})
+
+	t.Run("ICC-profiled image converts to sRGB when downscaled", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(testDataDir, "jpg-24bit-icc-adobe-rgb.jpg"))
+		require.NoError(t, err)
+		img, err := vips.NewImageFromBuffer(data, nil)
 		require.NoError(t, err)
 		defer img.Close()
-		srgb, err := img.Copy(&vips.CopyOptions{Interpretation: vips.InterpretationSrgb})
-		require.NoError(t, err)
-		defer srgb.Close()
+		require.True(t, img.HasICCProfile(), "fixture must carry an embedded ICC profile")
+		srcW, srcH := img.Width(), img.Height()
 
-		_, err = prepareAnnotatorBlob(srgb, 0)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "unexpected band count 2")
+		// Build an sRGB-converted reference and an untransformed control.
+		refImg, err := img.Copy(nil)
+		require.NoError(t, err)
+		defer refImg.Close()
+		require.NoError(t, refImg.IccTransform("srgb", &vips.IccTransformOptions{
+			Embedded: true,
+			Intent:   vips.Ptr(vips.IntentPerceptual),
+		}))
+		require.NoError(t, refImg.ThumbnailImage(100, &vips.ThumbnailImageOptions{
+			Height:   100,
+			Size:     vips.SizeDown,
+			NoRotate: true,
+		}))
+		refBuf, err := refImg.WriteToMemory()
+		require.NoError(t, err)
+
+		rawImg, err := img.Copy(nil)
+		require.NoError(t, err)
+		defer rawImg.Close()
+		require.NoError(t, rawImg.ThumbnailImage(100, &vips.ThumbnailImageOptions{
+			Height:   100,
+			Size:     vips.SizeDown,
+			NoRotate: true,
+		}))
+		rawBuf, err := rawImg.WriteToMemory()
+		require.NoError(t, err)
+
+		blob, err := prepareAnnotatorBlob(img, 100)
+		require.NoError(t, err)
+		buf, w, h, bands, ok := blob.Memory()
+		require.True(t, ok)
+		assert.Equal(t, 100, max(w, h))
+		assert.Equal(t, 3, bands)
+		require.Len(t, buf, w*h*3)
+		require.Equal(t, len(refBuf), len(buf))
+		require.Equal(t, len(rawBuf), len(buf))
+		origW, origH, ok := blob.OriginalSize()
+		require.True(t, ok)
+		assert.Equal(t, [2]int{srcW, srcH}, [2]int{origW, origH})
+
+		var sumDiffRef, sumDiffRaw int64
+		for i := range buf {
+			sumDiffRef += int64(absInt(int(buf[i]) - int(refBuf[i])))
+			sumDiffRaw += int64(absInt(int(buf[i]) - int(rawBuf[i])))
+		}
+		meanDiffRef := float64(sumDiffRef) / float64(len(buf))
+		meanDiffRaw := float64(sumDiffRaw) / float64(len(buf))
+		assert.LessOrEqual(t, meanDiffRef, 2.0, "downscaled ICC image must match sRGB-converted reference")
+		assert.GreaterOrEqual(t, meanDiffRaw, 5.0, "Adobe RGB fixture must visibly change under sRGB ICC transform")
 	})
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 type sizedAnnotator struct {
@@ -1063,5 +1187,38 @@ func TestAnnotatorMaxSide(t *testing.T) {
 		assert.Equal(t, 40, max(w, h))
 		assert.Equal(t, 4, bands)
 		assert.Equal(t, [2]int{meta.Width, meta.Height}, [2]int{origW, origH})
+	})
+
+	t.Run("tall sequential-access image downscales cleanly with MaxSide", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"tall PNG", "/unsafe/meta/800x0/filters:ocr()/gopher.png"},
+			{"tall ICC JPEG", "/unsafe/meta/800x0/filters:ocr()/jpg-24bit-icc-adobe-rgb.jpg"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var bufLen, w, h, bands, origW, origH int
+				a := &sizedAnnotator{maxSide: 200, stubAnnotator: stubAnnotator{name: "ocr",
+					fn: func(_ context.Context, _ string, blob *imagor.Blob, _ string) (any, error) {
+						buf, bw, bh, bb, ok := blob.Memory()
+						require.True(t, ok)
+						bufLen, w, h, bands = len(buf), bw, bh, bb
+						var origOK bool
+						origW, origH, origOK = blob.OriginalSize()
+						require.True(t, origOK)
+						return "ok", nil
+					}}}
+				app := newAnnotatorTestApp(t, []Option{WithMetadataAnnotator(a)})
+				meta, _ := getMeta(t, app, tc.path)
+				assert.Equal(t, 800, meta.Width)
+				assert.Greater(t, meta.Height, 512)
+				assert.Equal(t, 200, max(w, h))
+				assert.Contains(t, []int{3, 4}, bands)
+				assert.Equal(t, w*h*bands, bufLen)
+				assert.Equal(t, [2]int{meta.Width, meta.Height}, [2]int{origW, origH})
+				assert.Equal(t, map[string]any{"ocr": "ok"}, meta.Annotations)
+			})
+		}
 	})
 }
