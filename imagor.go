@@ -113,6 +113,7 @@ type Imagor struct {
 	DisableParamsEndpoint  bool
 	EnablePostRequests     bool
 	ResponseRawOnError     bool
+	ImageOnly              bool
 	BaseParams             string
 	Logger                 *zap.Logger
 	Debug                  bool
@@ -224,7 +225,7 @@ func (app *Imagor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		// Check if we should respond with raw image on error
-		if app.ResponseRawOnError && !isBlobEmpty(blob) {
+		if app.canRespondRawOnError(blob) {
 			e := WrapError(err)
 			// The bytes decide the type; markup is never served from this origin.
 			contentType := rawOnErrorContentType(blob)
@@ -458,6 +459,9 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 	}
 	load := func(image string) (*Blob, error) {
 		blob, _, err := app.loadStorage(r, image)
+		if err == nil {
+			err = app.checkSource(blob, false)
+		}
 		return blob, err
 	}
 	var isLeader atomic.Bool
@@ -466,7 +470,7 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 		var blob *Blob
 		var err error
 		if resultKey != "" && !isRaw {
-			if blob := app.loadResult(r, resultKey, p.Image, true); blob != nil {
+			if blob := app.loadResult(r, resultKey, p.Image, true); blob != nil && app.isResultAllowed(blob, p) {
 				blob.isResult = true
 				return blob, nil
 			}
@@ -543,6 +547,13 @@ func (app *Imagor) Do(r *http.Request, p imagorpath.Params) (blob *Blob, err err
 					return blob, err
 				}
 			}
+		}
+
+		if err = app.checkSource(blob, isRaw || len(app.Processors) == 0); err != nil {
+			if app.Debug {
+				app.Logger.Debug("not-image", zap.Any("params", p), zap.Error(err))
+			}
+			return nil, err
 		}
 
 		sourceBlob := blob
@@ -670,7 +681,7 @@ func (app *Imagor) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// Process the upload through normal imagor pipeline
 	blob, err := checkBlob(app.Do(r, p))
 	if err != nil {
-		if app.ResponseRawOnError && !isBlobEmpty(blob) {
+		if app.canRespondRawOnError(blob) {
 			e := WrapError(err)
 			contentType := rawOnErrorContentType(blob)
 			if isMarkupContentType(contentType) {

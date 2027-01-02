@@ -269,6 +269,18 @@ See [HTTP Loader](./loader-http.md) for the full configuration reference.
 
 ---
 
+## Image Only
+
+By default `raw()` returns any file a loader can read, and PDF and plain text matrices can be rendered as images. To serve images only:
+
+```dotenv
+IMAGOR_IMAGE_ONLY=1
+```
+
+A source that is not an image is then refused with HTTP status 406. The bytes decide, not the file name or content type. Applies to `raw()`, processing, overlay images, raw on error and the result storage.
+
+This does not stop the HTTP Loader from sending the request. Restrict where it can connect with [Allowed Sources](#allowed-sources) and the [network blocking options](./loader-http.md#network-security-ssrf-protection).
+
 ## Image Bombs Prevention
 
 imagor checks the image type and resolution before processing begins. Requests are rejected when image dimensions exceed configured limits, protecting against "image bomb" attacks:

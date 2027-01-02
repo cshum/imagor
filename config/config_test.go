@@ -39,6 +39,7 @@ func TestDefault(t *testing.T) {
 	assert.False(t, app.AutoJPEG)
 	assert.False(t, app.DisableErrorBody)
 	assert.False(t, app.DisableParamsEndpoint)
+	assert.False(t, app.ImageOnly)
 	assert.Equal(t, time.Hour*24*7, app.CacheHeaderTTL)
 	assert.Equal(t, time.Hour*24, app.CacheHeaderSWR)
 	assert.Empty(t, app.ResultStorages)
@@ -67,6 +68,7 @@ func TestBasic(t *testing.T) {
 		"-imagor-auto-jpeg",
 		"-imagor-disable-error-body",
 		"-imagor-disable-params-endpoint",
+		"-imagor-image-only",
 		"-imagor-request-timeout", "16s",
 		"-imagor-load-timeout", "7s",
 		"-imagor-process-timeout", "19s",
@@ -92,6 +94,7 @@ func TestBasic(t *testing.T) {
 	assert.True(t, app.AutoJPEG)
 	assert.True(t, app.DisableErrorBody)
 	assert.True(t, app.DisableParamsEndpoint)
+	assert.True(t, app.ImageOnly)
 	assert.Equal(t, "RrTsWGEXFU2s1J1mTl1j_ciO-1E=", app.Signer.Sign("bar"))
 	assert.Equal(t, time.Second*16, app.RequestTimeout)
 	assert.Equal(t, time.Second*7, app.LoadTimeout)
