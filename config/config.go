@@ -73,6 +73,7 @@ func NewImagor(
 		imagorDisableErrorBody       = fs.Bool("imagor-disable-error-body", false, "imagor disable response body on error")
 		imagorDisableParamsEndpoint  = fs.Bool("imagor-disable-params-endpoint", false, "imagor disable /params endpoint")
 		imagorResponseRawOnError     = fs.Bool("imagor-response-raw-on-error", false, "imagor response with the raw unprocessed source on error, unless it is markup")
+		imagorImageOnly              = fs.Bool("imagor-image-only", false, "imagor refuse a source that is not an image, including PDF")
 		imagorSignerType             = fs.String("imagor-signer-type", "sha1", "imagor URL signature hasher type: sha1, sha256, sha512")
 		imagorSignerTruncate         = fs.Int("imagor-signer-truncate", 0, "imagor URL signature truncate at length")
 		imagorStoragePathStyle       = fs.String("imagor-storage-path-style", "original", "imagor storage path style: original, digest")
@@ -134,6 +135,7 @@ func NewImagor(
 		imagor.WithDisableErrorBody(*imagorDisableErrorBody),
 		imagor.WithDisableParamsEndpoint(*imagorDisableParamsEndpoint),
 		imagor.WithResponseRawOnError(*imagorResponseRawOnError),
+		imagor.WithImageOnly(*imagorImageOnly),
 		imagor.WithStoragePathStyle(hasher),
 		imagor.WithResultStoragePathStyle(resultHasher),
 		imagor.WithStorageSkipPrefixes(parseStorageSkipPrefixes(*imagorStorageSkipPrefixes)...),

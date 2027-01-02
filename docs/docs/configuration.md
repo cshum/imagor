@@ -95,6 +95,7 @@ IMAGOR_MODIFIED_TIME_CHECK=1   # Compare result vs source modified time to avoid
 IMAGOR_DISABLE_PARAMS_ENDPOINT=1  # Disable /params debug endpoint
 IMAGOR_DISABLE_ERROR_BODY=1    # Omit response body on errors
 IMAGOR_RESPONSE_RAW_ON_ERROR=1 # Return raw source on processing error, markup excluded
+IMAGOR_IMAGE_ONLY=1             # Refuse a source that is not an image, including PDF
 ```
 
 ### Auto format

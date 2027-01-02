@@ -302,6 +302,15 @@ func WithResponseRawOnError(enabled bool) Option {
 	}
 }
 
+// WithImageOnly with image only option, refusing with ErrUnsupportedFormat a source that is not an image.
+// A source sent as it is, by raw() or raw on error, has to be a recognised image. A source to be processed is
+// refused when it is PDF, JSON or plain text, otherwise it is left to the processors.
+func WithImageOnly(enabled bool) Option {
+	return func(app *Imagor) {
+		app.ImageOnly = enabled
+	}
+}
+
 // WithDetector wires d into every DetectorAdder processor in the app.
 // Passing nil is a no-op, allowing callers to unconditionally call WithDetector
 // and skip wiring when the feature is disabled.

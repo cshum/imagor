@@ -558,7 +558,7 @@ Skips the result storage even if result storage is enabled, and opts the request
 
 ### `raw()`
 
-Responds with a raw unprocessed and unchecked source image. Image still loads from loader and storage but skips the result storage.
+Responds with a raw unprocessed and unchecked source image. Image still loads from loader and storage but skips the result storage. Set [`IMAGOR_IMAGE_ONLY=1`](./security.mdx#image-only) to refuse a source that is not an image.
 
 ---
 
